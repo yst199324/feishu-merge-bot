@@ -3,6 +3,7 @@ package com.yiyu.mergebot.config;
 import com.yiyu.mergebot.support.Texts;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.InitializingBean;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
@@ -24,11 +25,19 @@ public class StartupValidator implements InitializingBean {
     private final YunxiaoProperties yunxiao;
     private final FeishuProperties feishu;
     private final PollProperties poll;
+    private final boolean internalEndpointEnabled;
+    private final int serverPort;
 
-    public StartupValidator(YunxiaoProperties yunxiao, FeishuProperties feishu, PollProperties poll) {
+    public StartupValidator(YunxiaoProperties yunxiao,
+                            FeishuProperties feishu,
+                            PollProperties poll,
+                            @Value("${mergebot.internal-endpoint-enabled:false}") boolean internalEndpointEnabled,
+                            @Value("${server.port:18601}") int serverPort) {
         this.yunxiao = yunxiao;
         this.feishu = feishu;
         this.poll = poll;
+        this.internalEndpointEnabled = internalEndpointEnabled;
+        this.serverPort = serverPort;
     }
 
     @Override
@@ -71,7 +80,30 @@ public class StartupValidator implements InitializingBean {
         if (yunxiao.getRepos() == null || yunxiao.getRepos().isEmpty()) {
             log.debug("yunxiao.repos 为空：只影响 /webhook/flow 那条路，其余功能不受影响");
         }
+        reportEndpointState();
         log.info("配置校验通过，开始连接飞书");
+    }
+
+    /**
+     * 把监听端口和内部入口状态打出来。
+     *
+     * <p>为什么要专门报这一行：{@code INTERNAL_ENDPOINT=false} 在"只部署合并项目"时是正确形态，
+     * 但在"同机还装了监听服务"时就是故障 —— 监听服务每次转发都拿到 404、直接进死信，
+     * 而这边日志干干净净，只有对方那边报错。2026-11-23 实际踩过一次：
+     * 补发、又进死信、再补发，来回两轮才定位到是这个开关没开。</p>
+     *
+     * <p>两种状态都用 INFO：默认关闭是正常形态，用 WARN 会让只部署本服务的人每次都看到一条告警。</p>
+     */
+    private void reportEndpointState() {
+        if (internalEndpointEnabled) {
+            log.info("监听端口 {}；内部入口已注册 /internal/yunxiao（监听服务可以转发进来。"
+                    + "它不做来源校验，确保这个端口不对公网开放）", serverPort);
+            return;
+        }
+        log.info("监听端口 {}；内部入口未注册 —— 只部署本服务时这是正确的。"
+                + "如果同一台机器上还装了监听服务 feishu-merge-relay，"
+                + "必须把 .env 里的 INTERNAL_ENDPOINT 改成 true，否则它的每次转发都会拿到 404、"
+                + "直接进死信（原因 bad），而本服务日志看不出任何异常", serverPort);
     }
 
     private void require(String key, String value) {

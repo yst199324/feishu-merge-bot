@@ -18,6 +18,12 @@ class StartupValidatorTest {
 
     private StartupValidator validator(String appId, String appSecret, String chatId,
                                       String token, String webhookToken, boolean pollEnabled) {
+        return validator(appId, appSecret, chatId, token, webhookToken, pollEnabled, false);
+    }
+
+    private StartupValidator validator(String appId, String appSecret, String chatId,
+                                      String token, String webhookToken, boolean pollEnabled,
+                                      boolean internalEndpointEnabled) {
         YunxiaoProperties y = new YunxiaoProperties();
         y.setToken(token);
         y.setWebhookToken(webhookToken);
@@ -31,7 +37,7 @@ class StartupValidatorTest {
         PollProperties p = new PollProperties();
         p.setEnabled(pollEnabled);
 
-        return new StartupValidator(y, f, p);
+        return new StartupValidator(y, f, p, internalEndpointEnabled, 18601);
     }
 
     @Test
@@ -43,6 +49,15 @@ class StartupValidatorTest {
                 "oc_你的群会话ID", "pt-abc123", "mrb-test", false);
         IllegalStateException e = assertThrows(IllegalStateException.class, v::afterPropertiesSet);
         assertTrue(e.getMessage().contains("feishu.app-id"), e.getMessage());
+    }
+
+    @Test
+    @DisplayName("内部入口开启时启动照常通过 —— 这个开关只影响启动日志的提示，不影响校验结论")
+    void internalEndpointEnabledDoesNotBlockStartup() {
+        StartupValidator v = validator("cli_a1b2c3d4e5f6g7h8", "abc123secret",
+                "oc_abc123def456", "pt-abc123", "mrb-test", false, true);
+
+        assertDoesNotThrow(v::afterPropertiesSet);
     }
 
     @Test
