@@ -106,14 +106,19 @@ class IdempotentStoreTest {
     @Test
     @DisplayName("标完成时把有效期重新开始算，不让一条处理很久的消息在处理完之前就把门放开")
     void markDoneRenewsTtl() throws Exception {
+        // 有效期取 1000ms 而不是几十毫秒：这里靠 sleep 制造"进门已过半"的场景，
+        // 而 Thread.sleep 在 Windows 上精度约 15ms、机器忙时更差。原来用 120ms/80ms，
+        // 两次 sleep 之后只剩 40ms 余量，全量跑测试时偶发红过一次 —— 断言是对的，
+        // 是余量不够。放大到 10 倍余量后，结论不变，但不再受调度抖动影响。
+        long ttl = 1000L;
         IdempotentStore store = new IdempotentStore();
-        assertEquals(IdempotentStore.Claim.FIRST, store.claim("k", 120));
-        Thread.sleep(80);                      // 从"进门"起已经过了一半有效期
+        assertEquals(IdempotentStore.Claim.FIRST, store.claim("k", ttl));
+        Thread.sleep(600L);                    // 从"进门"起已经过了一大半有效期
         store.markDone("k");
-        Thread.sleep(80);                      // 若从进门算，此刻早已过期
+        Thread.sleep(600L);                    // 若从进门算，此刻早已过期
 
         // 从"完成"重新计时，所以还应该记得这件事已经做完了
-        assertEquals(IdempotentStore.Claim.DONE, store.claim("k", 120));
+        assertEquals(IdempotentStore.Claim.DONE, store.claim("k", ttl));
     }
 
     @Test

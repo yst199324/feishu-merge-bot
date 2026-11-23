@@ -408,7 +408,7 @@ cp .env.example .env
 几个值得知道的默认值（这些不敏感，留在 yml 里就行）：
 
 - `feishu.allow-group-members: true` —— **审批群里的人都能点按钮**，加人减人自动生效，不用维护名单（推荐就用这个）
-- `TEST_ENDPOINTS`（写在 `.env` 里）—— 调试接口 `/test/*` 的开关，本地默认 `true`。**服务器上必须在 `.env` 里写 `false`**，否则谁都调得动它
+- `TEST_ENDPOINTS`（写在 `.env` 里）—— 调试接口 `/test/*` 的开关，**默认关闭**（不写就是关的）。本地调试要在 `.env` 里写 `true`，服务器上一律不写
 - `mergebot.log-webhook-raw: true` —— 把云效推来的报文原文打进日志，排错全靠它
 
 两条容易踩的：
@@ -459,7 +459,7 @@ Started MergeBotApplication in xxx seconds
 
 ### 7.1 怎么用
 
-**前提：`TEST_ENDPOINTS` 必须是 `true`。** 本地默认开着；服务器上默认关（`.env` 里写的是 `false`），关着时访问会得到 404 —— 见 [9.3](#93-日常三条命令) 里"验收时怎么临时打开"。
+**前提：`.env` 里要有 `TEST_ENDPOINTS=true`。** 这一项默认关闭（不写就是关的），所以本地和服务器都得显式打开才能用；关着时访问会得到 404 —— 见 [9.3](#93-日常三条命令) 里"验收时怎么临时打开"。
 
 浏览器直接打开，不用传任何参数：
 
@@ -673,10 +673,10 @@ vi /你的目录/mergebot/.env
 | 变量 | 填什么 |
 |---|---|
 | `SERVER_PORT` | 服务监听端口。只部署本服务就填 `18123`；加了监听服务就填 `18601`（内部端口，不对公网） |
-| `TEST_ENDPOINTS` | **必须是 `false`**。模板里已经写好了，别删 |
+| `TEST_ENDPOINTS` | 保持关闭（默认即是，模板里是 `false`） |
 | `INTERNAL_ENDPOINT` | 只在**部署了监听服务**时填 `true`（打开内部入口给监听服务转发用）。只部署本服务时保持 `false`，关着更安全 |
 
-> `TEST_ENDPOINTS` 这一项最容易漏。它的默认值是 `true`（本地调试方便），服务器上不显式关掉，`/test/*` 就在公网上敞着，谁都能调它往审批群发卡片。
+> `TEST_ENDPOINTS` 默认就是关闭的（不写这一项即关）。风险只出现在**主动打开之后忘了关**：验收时临时开过，记得改回来，否则 `/test/*` 会在公网上敞着，谁都能调它往审批群发卡片。
 
 > 两个服务一起部署时，上面三项都要改：`SERVER_PORT=18601`、`TEST_ENDPOINTS=false`、`INTERNAL_ENDPOINT=true`。漏掉最后一项的表现是监听服务一直转发失败（返回 404），完整步骤见[第十四章](#十四可选的监听服务重启也不丢消息)。
 
@@ -774,7 +774,7 @@ mergebot:
 |---|---|---|
 | `server.port` | 8081 | 监听端口，云效 Webhook 的 URL 用它 |
 | `server.address` | 空（所有网卡） | 填 `127.0.0.1` 后只有本机能连，适合前面挂 Nginx 反代 |
-| `TEST_ENDPOINTS`（写在 .env） | true | `/test/*` 调试接口和自检接口的开关，**服务器上必须在 .env 里写 false** |
+| `TEST_ENDPOINTS`（写在 .env） | false | `/test/*` 调试接口和自检接口的开关，默认关闭；只有本地调试、或上线验收时临时打开 |
 | `INTERNAL_ENDPOINT`（写在 .env） | false | 内部入口 `/internal/yunxiao` 的开关，只给监听服务转发用。两个服务一起部署时填 `true`，只部署本服务时保持 `false` |
 | `mergebot.log-webhook-raw` | true | 是否把报文原文打进日志 |
 | `mergebot.use-payload-commit` | true | 优先用报文里的最近提交，省一次接口调用。改 false 会列出全部提交，但令牌要多勾一项「代码比较 → 只读」 |

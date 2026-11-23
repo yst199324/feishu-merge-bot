@@ -38,21 +38,24 @@ logging:
     com.yiyu.mergebot: INFO
 
 mergebot:
-  # 排错接口（/test/*，含 /test/doctor 一键自检）的开关。
-  # 本地默认开着（true）；服务器在 .env 里写 TEST_ENDPOINTS=false 关掉。
+  # 排错接口（/test/*，含 /test/doctor 自检、/test/card 往群里发卡片）的开关。
   #
-  # 为什么这里是个占位符而不是写死 true：这个文件会被整份覆盖到服务器。
-  # 写死 true 的话，每次覆盖都会把公网上的调试接口重新打开 ——
-  # 那是一个谁都能调、能往群里发卡片的接口。写成 ${TEST_ENDPOINTS:true}
-  # 之后，开关状态由各机器自己的 .env 决定，覆盖 yml 不会动它。
-  # 配了 Nginx 反代的话，/test/* 本来就被挡在外面，但双保险更省心。
-  test-endpoints: ${TEST_ENDPOINTS:true}
+  # **默认关闭**。这个文件会被整份覆盖到服务器，如果默认开着，某台机器漏写
+  # .env 就等于把"谁都能调、还能往群里发卡片"的接口摆到公网上。默认 false
+  # 时漏配是安全的，要调试必须显式打开。
+  # 本地开发在 .env 里写 TEST_ENDPOINTS=true；服务器一律不写。
+  test-endpoints: ${TEST_ENDPOINTS:false}
 
   # 是否把云效推过来的 webhook 报文**原文整段**打进日志（默认 true）。
   # 开着的好处：字段名对不上、事件被忽略这类问题，看一眼原文就能定位，
   # 不用再靠猜或让云效重推。报文一般 2~5 KB，一天几十条也不占地方。
   # 注意：报文里有提交人的姓名和邮箱，如果日志要外发，改成 false 只留摘要。
   log-webhook-raw: true
+
+  # 单个请求体上限（字节），默认 2 MB —— 和监听服务那边的 max-payload-bytes 对齐。
+  # 这个入口在公网上，不设上限的话，任何人（连 token 都不用带）POST 一个
+  # 几百兆的 body 就能把堆打爆、把日志盘写满。云效报文通常 2~5 KB，2 MB 很宽松。
+  max-payload-bytes: ${MAX_PAYLOAD_BYTES:2097152}
 
   # 内部入口 /internal/yunxiao 的开关：给监听服务（feishu-merge-relay）转发用。
   # **默认关闭，只部署合并项目时不要开。**

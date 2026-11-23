@@ -32,9 +32,10 @@ import java.util.Map;
 /**
  * 排错用的几个小接口。
  *
- * **只在 mergebot.test-endpoints=true 时才会被加载。** 默认不加载，所以
- * 部署到公网后即使 Nginx 没挡住，这几个接口也不存在。
- * 本地调试时在 application.yml 里把它打开。
+ * **只在 mergebot.test-endpoints=true 时才会被加载。** 默认是 false（不加载），
+ * 所以部署到公网后即使 Nginx 没挡住，这几个接口也不存在 —— 这个默认值是刻意的：
+ * 漏配 .env 的时候要「安全」，而不是「敞开」。
+ * 本地调试：在 .env 里写 TEST_ENDPOINTS=true，别改 yml（那份会被整份覆盖冲掉）。
  *
  * 典型用法：
  *  1. 启动服务，控制台看到"已连接飞书长连接"；
