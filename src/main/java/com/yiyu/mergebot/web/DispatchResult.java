@@ -40,32 +40,51 @@ public final class DispatchResult {
         RETRYABLE
     }
 
+    /** 凭据失效的机器标记。两侧契约：relay 的 {@code CredentialFailureDetector} 认这个值。 */
+    public static final String REASON_AUTH = "AUTH";
+
     private final Outcome outcome;
     private final String note;
+    private final String reason;
 
-    private DispatchResult(Outcome outcome, String note) {
+    private DispatchResult(Outcome outcome, String note, String reason) {
         this.outcome = outcome;
         this.note = note == null ? "" : note;
+        this.reason = reason;
     }
 
     public static DispatchResult done(String note) {
-        return new DispatchResult(Outcome.DONE, note);
+        return new DispatchResult(Outcome.DONE, note, null);
     }
 
     public static DispatchResult ignored(String note) {
-        return new DispatchResult(Outcome.IGNORED, note);
+        return new DispatchResult(Outcome.IGNORED, note, null);
     }
 
     public static DispatchResult inFlight(String note) {
-        return new DispatchResult(Outcome.IN_FLIGHT, note);
+        return new DispatchResult(Outcome.IN_FLIGHT, note, null);
     }
 
     public static DispatchResult permanentFail(String note) {
-        return new DispatchResult(Outcome.PERMANENT_FAIL, note);
+        return new DispatchResult(Outcome.PERMANENT_FAIL, note, null);
+    }
+
+    /**
+     * 永久失败，且原因是「云效凭据失效」。
+     *
+     * <p>为什么要多带一个机器字段：监听服务要按原因把死信分成 auth / bad 两类 ——
+     * 前者换完令牌能补发，后者补发也没用。以前它靠从 {@code note} 里找"凭据""令牌"
+     * 这些词来猜，文案一改就静默退化成 bad，运维会漏掉整整一批该补的消息。
+     * 现在给一个固定的 {@code reason=AUTH}，中文怎么写都不影响判断。</p>
+     *
+     * @param note 给人看的说明，措辞不受约束
+     */
+    public static DispatchResult permanentFailAuth(String note) {
+        return new DispatchResult(Outcome.PERMANENT_FAIL, note, REASON_AUTH);
     }
 
     public static DispatchResult retryable(String note) {
-        return new DispatchResult(Outcome.RETRYABLE, note);
+        return new DispatchResult(Outcome.RETRYABLE, note, null);
     }
 
     public Outcome getOutcome() {
@@ -74,6 +93,16 @@ public final class DispatchResult {
 
     public String getNote() {
         return note;
+    }
+
+    /**
+     * 机器可读的附加原因，没有时返回 null。
+     *
+     * <p>只用于给下游分拣死信，<b>不参与控制流</b>。null 表示"没有额外说明"，
+     * 序列化时直接省略这个字段，响应体与没有它时完全一致。</p>
+     */
+    public String getReason() {
+        return reason;
     }
 
     /** 这条投递要不要继续重试 */

@@ -153,12 +153,18 @@ public class YunxiaoInternalController {
     /**
      * 响应体：{@code {"outcome":"...","note":"..."}}。
      *
-     * 队列只看状态码，note 是给人看的（日志、/health、排查时用）。
+     * 队列只看状态码决定删文件还是重试；note 是给人看的（日志、/health、排查时用）；
+     * reason 是给下游机器看的（目前只有 AUTH），用来按原因分拣死信。
      * 序列化失败也绝不能反过来把状态码搞错，所以兜底手拼一个最简 JSON。
      */
     private String toJson(DispatchResult result) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("outcome", result.getOutcome().name());
+        // reason 是机器字段（目前只有 AUTH），为空时不输出 —— 这样没有附加原因的
+        // 响应体与加字段之前逐字相同，不影响已经在跑的对接方
+        if (StringUtils.hasText(result.getReason())) {
+            body.put("reason", result.getReason());
+        }
         body.put("note", result.getNote());
         try {
             return mapper.writeValueAsString(body);

@@ -672,7 +672,7 @@ vi /你的目录/mergebot/.env
 
 | 变量 | 填什么 |
 |---|---|
-| `SERVER_PORT` | 服务监听端口。只部署本服务就填 `18123`；加了监听服务就填 `18601`（内部端口，不对公网） |
+| `SERVER_PORT` | 服务监听端口。**默认就是 18601**，和监听服务一起部署时不用填。只部署本服务、前面不挂监听服务时改成 `18123`（那个端口要对云效开放） |
 | `TEST_ENDPOINTS` | 保持关闭（默认即是，模板里是 `false`） |
 | `INTERNAL_ENDPOINT` | 只在**部署了监听服务**时填 `true`（打开内部入口给监听服务转发用）。只部署本服务时保持 `false`，关着更安全 |
 
@@ -717,14 +717,16 @@ tail -f logs/merge-bot-audit.log     # 谁在什么时候点了什么、结果�
 ```bash
 # 1. 临时打开调试接口。改 .env，不要改 application.yml
 #    （改 yml 的话，下次整份覆盖回来又会被重置）
-sed -i 's/^TEST_ENDPOINTS=.*/TEST_ENDPOINTS=true/' .env
+#    先删掉这一项的所有写法（注释的、正式的、没有的都能处理），再追加一行
+sed -i '/^#\? *TEST_ENDPOINTS=/d' .env && echo 'TEST_ENDPOINTS=true' >> .env
 ./restart.sh
 
 # 2. 跑自检（card=false 表示不往群里发测试卡片，验收阶段建议关掉）
-curl "127.0.0.1:18123/test/doctor?card=false"
+#    端口按实际来：默认 18601；只部署本服务时是 18123
+curl "127.0.0.1:18601/test/doctor?card=false"
 
 # 3. 验完立刻改回去，再重启一次
-sed -i 's/^TEST_ENDPOINTS=.*/TEST_ENDPOINTS=false/' .env
+sed -i '/^#\? *TEST_ENDPOINTS=/d' .env && echo 'TEST_ENDPOINTS=false' >> .env
 ./restart.sh
 ```
 

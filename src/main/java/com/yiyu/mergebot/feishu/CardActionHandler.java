@@ -73,6 +73,41 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
      */
     private static final String SERVICE_UNAVAILABLE_HINT = "云效暂时联系不上，这次没有执行，稍等一会儿再点";
 
+    /**
+     * 点击处理走到了哪一步。
+     *
+     * <p>为什么不用字符串：这个值同时干两件事 —— 记审计日志（给人看），
+     * 以及<b>守护 7.5 的安全边界</b>（「只有查详情这一步失败才允许不换卡」、
+     * 「调过写接口之后不许撤幂等」）。用字符串时，哪天有人为了统一文案把
+     * "确认合并结果"改成别的写法，判断就再也不命中 —— 编译通过、语义看着也合法，
+     * 但写接口成功之后会把幂等登记撤掉，用户再点一次就是二次合并。</p>
+     *
+     * <p>换成枚举后，改名是重构动作（编译器帮你查全），漏写分支也看得出来。
+     * {@code label} 只进日志和提示文案，措辞随便改，不影响任何判断。</p>
+     */
+    private enum Step {
+        /** 刚进来，校验还没做完 */
+        VALIDATING("校验点击"),
+        /** 正在重查云效详情。**只有这一步失败才允许"不换卡"** */
+        LOADING_MR("查详情"),
+        /** 合并接口已经调过，结果未知 */
+        MERGE_CALLED("调用云效合并接口"),
+        /** 合并接口已返回，正在确认最终状态 */
+        CONFIRMING("确认合并结果"),
+        /** 关闭接口已经调过，结果未知 */
+        CLOSE_CALLED("调用云效关闭接口");
+
+        private final String label;
+
+        Step(String label) {
+            this.label = label;
+        }
+
+        String label() {
+            return label;
+        }
+    }
+
     public CardActionHandler(FeishuProperties props,
                              CardFactory cardFactory,
                              YunxiaoClient yunxiao,
@@ -293,8 +328,9 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
         }
         String idemKey = dupKey(messageId, repoId, localId, act);
         // 记录"当前正在做哪一步"。掉进 catch 时靠它把失败精确归到步骤上，
-        // 免得所有异常都被记成"合并失败"，把排查带到错误的代码位置
-        String step = "校验点击";
+        // 免得所有异常都被记成"合并失败"，把排查带到错误的代码位置。
+        // 用枚举而不是字符串：这个值还守着 7.5 的安全边界（见上面 Step 的说明）
+        Step step = Step.VALIDATING;
         try {
             // 幂等层：飞书回调超时会重推，同一张卡片的同一个动作只执行一次。
             // 用按钮专用有效期（60 秒）：飞书重推都在秒级，窗口太长会让
@@ -305,10 +341,10 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
             }
 
             // 状态层：卡片可能是半小时前发的，落笔前必须重查一次
-            step = "查详情";
+            step = Step.LOADING_MR;
             MrView mr = yunxiao.getChangeRequest(repoId, localId);
             audit.title(mr.getTitle()).branches(mr.branchText());
-            audit.step(step, "状态=" + mr.getStatus() + " 分支=" + mr.branchText()
+            audit.step(step.label(), "状态=" + mr.getStatus() + " 分支=" + mr.branchText()
                     + " 冲突=" + mr.conflictText());
 
             // 别人已经在云效把请求关掉/合掉了：这是正常终态，不是操作失败
@@ -322,11 +358,11 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
                 return fail(resp, audit, mr, "未执行", reason);
             }
 
-            step = "调用云效合并接口";
-            audit.step(step, "mr=" + localId);
+            step = Step.MERGE_CALLED;
+            audit.step(step.label(), "mr=" + localId);
             yunxiao.merge(repoId, localId);
 
-            step = "确认合并结果";
+            step = Step.CONFIRMING;
             return finishMerge(resp, audit, repoName, repoId, localId, operator);
         } catch (YunxiaoException e) {
             // ⚠️ 安全边界（设计文档 7.5），别为了"体验统一"改掉：
@@ -334,21 +370,21 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
             // 那一刻连状态都没读到，可以确定什么都没发生。
             // 下面所有分支（尤其是"确认合并结果"）都必须换卡：只要调用过写接口（合并、关闭），
             // 结果就是未知的，留一张还能点的卡片给用户，他再点一次就是二次合并。
-            if ("查详情".equals(step) && e.isServiceUnavailable()) {
-                return respondServiceUnavailable(resp, audit, idemKey, step, e);
+            if (step == Step.LOADING_MR && e.isServiceUnavailable()) {
+                return respondServiceUnavailable(resp, audit, idemKey, step.label(), e);
             }
             // 用 step 变量把失败精确归到"哪一步"，比给每段套 try-catch 干净，
             // 也不会出现"查详情失败却记成合并失败"这种把排查带偏的情况
-            audit.stepError(step, rootMessage(e), e);
+            audit.stepError(step.label(), rootMessage(e), e);
             // 确认阶段失败时**不撤销**幂等登记：这时候很可能已经合上了，
             // 让用户重试等于又合一次；保留登记，重试时会给出"当前状态"的准确结论
-            if (!"确认合并结果".equals(step)) {
+            if (step != Step.CONFIRMING) {
                 idempotent.forget(idemKey);
             }
-            if ("查详情".equals(step)) {
+            if (step == Step.LOADING_MR) {
                 return fail(resp, audit, MrView.of(null), "失败", "查合并请求详情失败：" + rootMessage(e));
             }
-            if ("确认合并结果".equals(step)) {
+            if (step == Step.CONFIRMING) {
                 return fail(resp, audit, MrView.of(null), "失败",
                         "合并接口已返回成功，但确认状态时出错：" + rootMessage(e) + "，请去云效确认是否已合并");
             }
@@ -430,24 +466,24 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
             return resp;
         }
         String idemKey = dupKey(messageId, repoId, localId, act);
-        String step = "校验点击";
+        Step step = Step.VALIDATING;
         try {
             // 和 doMerge 同一套规则：只挡飞书几秒内的回调重推，60 秒后允许重新判断，
             // 到时按云效真实状态给结论（已关闭就是已关闭），不会重复关一次
             if (!idempotent.firstTime(idemKey, IdempotentStore.CLICK_TTL_MILLIS)) {
                 return alreadyHandled(resp, audit, idemKey, repoId, localId, false);
             }
-            step = "查详情";
+            step = Step.LOADING_MR;
             MrView mr = yunxiao.getChangeRequest(repoId, localId);
             audit.title(mr.getTitle()).branches(mr.branchText());
-            audit.step(step, "状态=" + mr.getStatus() + " 分支=" + mr.branchText());
+            audit.step(step.label(), "状态=" + mr.getStatus() + " 分支=" + mr.branchText());
             // 同 doMerge：已经是终态就给终态卡，不用英文状态码去吓人
             ResultKind finished = finishedKind(mr);
             if (finished != null) {
                 return finishedResult(resp, audit, mr, finished);
             }
-            step = "调用云效关闭接口";
-            audit.step(step, "mr=" + localId);
+            step = Step.CLOSE_CALLED;
+            audit.step(step.label(), "mr=" + localId);
             MrView after = yunxiao.close(repoId, localId);
             audit.title(after.getTitle()).branches(after.branchText())
                     .result("成功", "已拒绝（关闭）该合并请求");
@@ -461,13 +497,13 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
         } catch (YunxiaoException e) {
             // 同 doMerge 的同名分支：查详情失败时什么都没发生，不换卡、可重试。
             // 调过关闭接口之后一律换卡——那时结果未知（设计文档 7.5）。
-            if ("查详情".equals(step) && e.isServiceUnavailable()) {
-                return respondServiceUnavailable(resp, audit, idemKey, step, e);
+            if (step == Step.LOADING_MR && e.isServiceUnavailable()) {
+                return respondServiceUnavailable(resp, audit, idemKey, step.label(), e);
             }
-            audit.stepError(step, rootMessage(e), e);
+            audit.stepError(step.label(), rootMessage(e), e);
             // 没成功就撤销登记，允许立刻重试
             idempotent.forget(idemKey);
-            if ("查详情".equals(step)) {
+            if (step == Step.LOADING_MR) {
                 return fail(resp, audit, MrView.of(null), "失败", "查合并请求详情失败：" + rootMessage(e));
             }
             return failOnYunxiao(resp, audit, repoId, localId, e);

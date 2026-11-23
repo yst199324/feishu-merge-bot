@@ -12,6 +12,7 @@ import org.springframework.http.ResponseEntity;
 import java.nio.charset.StandardCharsets;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -65,6 +66,31 @@ class YunxiaoInternalControllerTest {
                 .thenReturn(DispatchResult.permanentFail("失败：取不到 repoId"));
 
         assertEquals(HttpStatus.BAD_REQUEST.value(), call().getStatusCodeValue());
+    }
+
+    @Test
+    @DisplayName("凭据失效时响应体带 reason=AUTH，监听服务据此把死信标成 auth")
+    void authFailureCarriesMachineReason() {
+        when(dispatchService.dispatch(anyString(), anyString()))
+                .thenReturn(DispatchResult.permanentFailAuth("失败：云效凭据失效，重试无用"));
+
+        ResponseEntity<String> resp = call();
+
+        assertEquals(HttpStatus.BAD_REQUEST.value(), resp.getStatusCodeValue());
+        // 这个字段名和取值都是跨工程的契约：监听服务靠它分拣死信，
+        // 改成别的写法它不会报错，只会静默把该补的消息标成"补了也没用"
+        assertTrue(resp.getBody().contains("\"reason\":\"AUTH\""), resp.getBody());
+    }
+
+    @Test
+    @DisplayName("没有附加原因时不输出 reason 字段（加了字段，老对接方拿到的响应体一个字没变）")
+    void noReasonFieldWhenAbsent() {
+        when(dispatchService.dispatch(anyString(), anyString()))
+                .thenReturn(DispatchResult.permanentFail("失败：取不到 repoId"));
+
+        String body = call().getBody();
+
+        assertFalse(body.contains("\"reason\""), body);
     }
 
     @Test

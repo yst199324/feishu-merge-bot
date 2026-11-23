@@ -229,7 +229,9 @@ public class WebhookDispatchService {
                 // 混在"处理失败"里，运维看不出根因，会先去查网络和端口
                 log.error("云效凭据失效，请更换 x-yunxiao-token 后手工补发。repo={} mr={} 投递={}：{}",
                         repoId, localId, deliveryId, e.getMessage());
-                return DispatchResult.permanentFail("失败：云效凭据失效，重试无用，换完令牌后手工补发。"
+                // 带 reason=AUTH：监听服务据此把死信标成 auth，运维才知道"换完令牌能补"。
+                // 这一步不能只靠中文文案，文案一改那边就认不出来了
+                return DispatchResult.permanentFailAuth("失败：云效凭据失效，重试无用，换完令牌后手工补发。"
                         + e.getMessage());
             }
             log.error("发卡失败（云效接口异常）repo={} mr={} 投递={}", repoId, localId, deliveryId, e);

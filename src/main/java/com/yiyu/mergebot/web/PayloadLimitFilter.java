@@ -82,8 +82,12 @@ public class PayloadLimitFilter implements Filter {
     /**
      * 包一层，读超上限就抛。
      *
-     * <p>只覆盖 {@code read} 系列：Spring 读报文一定走它。
-     * 上限一到立刻抛，是为了让 Tomcat 停止把剩下的字节搬进内存。</p>
+     * <p>只覆盖 {@code read} 系列：{@code @RequestBody} 收报文一定走它，
+     * 所以 {@code /webhook/yunxiao} 与 {@code /internal/yunxiao} 这两条主链路都被管住了。</p>
+     *
+     * <p>{@code @RequestParam} 的表单解析（{@code /webhook/flow}）由 Tomcat 内部读，
+     * 绕不到这里 —— 那条路靠第一步的 {@code Content-Length} 检查兜着
+     * （表单提交一定会带这个头）。两道合起来覆盖了实际会遇到的请求形态。</p>
      */
     private static final class LimitedRequest extends HttpServletRequestWrapper {
 
