@@ -88,8 +88,16 @@ class SelfCheckServiceTest {
         when(messageService.chatProfile(CHAT_ID)).thenReturn(healthyProbe(null));
         when(wsRunner.isConnected()).thenReturn(true);
 
-        service = new SelfCheckService(yunxiao, yunxiaoProps, feishuProps, pollProps,
-                messageService, wsRunner, debugStore, new CardFactory(), false, "18123", "");
+        service = newService(false, "18123");
+    }
+
+    /** 四个检查组各自独立，测试里照生产的方式拼起来，只暴露会影响结论的两个参数 */
+    private SelfCheckService newService(boolean internalEndpointEnabled, String port) {
+        return new SelfCheckService(
+                new ConfigCheck(yunxiaoProps, feishuProps, pollProps, internalEndpointEnabled),
+                new YunxiaoCheck(yunxiao, yunxiaoProps, pollProps),
+                new FeishuCheck(messageService, wsRunner, feishuProps, new CardFactory()),
+                new RuntimeCheck(port, "", debugStore));
     }
 
     @Test
@@ -403,8 +411,7 @@ class SelfCheckServiceTest {
     @Test
     @DisplayName("内部入口开着：通过")
     void internalEndpointOnIsPass() {
-        SelfCheckService enabled = new SelfCheckService(yunxiao, yunxiaoProps, feishuProps, pollProps,
-                messageService, wsRunner, debugStore, new CardFactory(), true, "18601", "");
+        SelfCheckService enabled = newService(true, "18601");
 
         assertEquals(Level.PASS, find(enabled.run(false), "内部入口开关").getLevel());
     }

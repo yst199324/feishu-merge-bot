@@ -3,16 +3,7 @@ package com.yiyu.mergebot.check;
 import com.yiyu.mergebot.check.SelfCheckReport.Group;
 import com.yiyu.mergebot.check.SelfCheckReport.Level;
 import com.yiyu.mergebot.check.SelfCheckReport.Result;
-import com.yiyu.mergebot.config.FeishuProperties;
-import com.yiyu.mergebot.config.PollProperties;
-import com.yiyu.mergebot.config.YunxiaoProperties;
-import com.yiyu.mergebot.feishu.CardFactory;
-import com.yiyu.mergebot.feishu.FeishuMessageService;
-import com.yiyu.mergebot.feishu.FeishuWsRunner;
-import com.yiyu.mergebot.support.WebhookDebugStore;
-import com.yiyu.mergebot.yunxiao.YunxiaoClient;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -54,21 +45,12 @@ public class SelfCheckService {
     private final FeishuCheck feishuCheck;
     private final RuntimeCheck runtimeCheck;
 
-    public SelfCheckService(YunxiaoClient yunxiao,
-                            YunxiaoProperties yunxiaoProps,
-                            FeishuProperties feishuProps,
-                            PollProperties pollProps,
-                            FeishuMessageService messageService,
-                            FeishuWsRunner wsRunner,
-                            WebhookDebugStore debugStore,
-                            CardFactory cardFactory,
-                            @Value("${mergebot.internal-endpoint-enabled:false}") boolean internalEndpointEnabled,
-                            @Value("${server.port:8080}") String serverPort,
-                            @Value("${server.address:}") String serverAddress) {
-        this.configCheck = new ConfigCheck(yunxiaoProps, feishuProps, pollProps, internalEndpointEnabled);
-        this.yunxiaoCheck = new YunxiaoCheck(yunxiao, yunxiaoProps, pollProps);
-        this.feishuCheck = new FeishuCheck(messageService, wsRunner, feishuProps, cardFactory);
-        this.runtimeCheck = new RuntimeCheck(serverPort, serverAddress, debugStore);
+    public SelfCheckService(ConfigCheck configCheck, YunxiaoCheck yunxiaoCheck,
+                            FeishuCheck feishuCheck, RuntimeCheck runtimeCheck) {
+        this.configCheck = configCheck;
+        this.yunxiaoCheck = yunxiaoCheck;
+        this.feishuCheck = feishuCheck;
+        this.runtimeCheck = runtimeCheck;
     }
 
     /**

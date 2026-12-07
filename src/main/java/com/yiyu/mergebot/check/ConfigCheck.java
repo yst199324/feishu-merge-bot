@@ -5,6 +5,9 @@ import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.config.PollProperties;
 import com.yiyu.mergebot.config.YunxiaoProperties;
 import com.yiyu.mergebot.support.Texts;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -25,6 +28,8 @@ import static com.yiyu.mergebot.check.SelfCheckReport.Result.warn;
  * 原来这五个检查方法混在 1000 多行的 SelfCheckService 里，和云效、飞书、
  * 运行环境的东西放在一起，改一项要在四个领域之间跳。
  */
+@Component
+@ConditionalOnProperty(name = "mergebot.test-endpoints", havingValue = "true")
 class ConfigCheck {
 
     private final YunxiaoProperties yunxiaoProps;
@@ -33,7 +38,8 @@ class ConfigCheck {
     private final boolean internalEndpointEnabled;
 
     ConfigCheck(YunxiaoProperties yunxiaoProps, FeishuProperties feishuProps,
-                PollProperties pollProps, boolean internalEndpointEnabled) {
+                PollProperties pollProps,
+                @Value("${mergebot.internal-endpoint-enabled:false}") boolean internalEndpointEnabled) {
         this.yunxiaoProps = yunxiaoProps;
         this.feishuProps = feishuProps;
         this.pollProps = pollProps;

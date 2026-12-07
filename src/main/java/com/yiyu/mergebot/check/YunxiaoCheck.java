@@ -7,7 +7,9 @@ import com.yiyu.mergebot.support.Texts;
 import com.yiyu.mergebot.yunxiao.RepoItem;
 import com.yiyu.mergebot.yunxiao.YunxiaoClient;
 import com.yiyu.mergebot.yunxiao.YunxiaoException;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.util.ArrayList;
@@ -25,6 +27,8 @@ import static com.yiyu.mergebot.check.SelfCheckReport.Result.warn;
  * 只读云效接口，不改任何东西。判定一律看异常带的 HTTP 状态码，
  * 不去 message 里找 "HTTP 401"——云效改一句文案这里就静默失效了。
  */
+@Component
+@ConditionalOnProperty(name = "mergebot.test-endpoints", havingValue = "true")
 class YunxiaoCheck {
 
     /** 仓库编号最多验证这么多个，防止配了二十个仓库时自检跑成几分钟 */

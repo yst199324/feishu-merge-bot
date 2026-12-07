@@ -12,6 +12,8 @@ import com.yiyu.mergebot.feishu.FeishuWsRunner;
 import com.yiyu.mergebot.feishu.UserNameDiagnosis;
 import com.yiyu.mergebot.support.Texts;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
@@ -37,6 +39,8 @@ import static com.yiyu.mergebot.check.SelfCheckReport.Result.warn;
  * 只查默认群的话自检会全绿，问题要等真发卡时才暴露。
  */
 @Slf4j
+@Component
+@ConditionalOnProperty(name = "mergebot.test-endpoints", havingValue = "true")
 class FeishuCheck {
 
     private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");

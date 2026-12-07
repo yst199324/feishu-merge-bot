@@ -4,6 +4,9 @@ import com.yiyu.mergebot.check.SelfCheckReport.Result;
 import com.yiyu.mergebot.support.WebhookDebugInfo;
 import com.yiyu.mergebot.support.WebhookDebugStore;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.io.File;
@@ -21,13 +24,17 @@ import static com.yiyu.mergebot.check.SelfCheckReport.Result.warn;
  * 最典型的事故是：改了源码里的 application.yml，服务器上那份没动，然后一直纳闷为什么不生效。
  */
 @Slf4j
+@Component
+@ConditionalOnProperty(name = "mergebot.test-endpoints", havingValue = "true")
 class RuntimeCheck {
 
     private final String serverPort;
     private final String serverAddress;
     private final WebhookDebugStore debugStore;
 
-    RuntimeCheck(String serverPort, String serverAddress, WebhookDebugStore debugStore) {
+    RuntimeCheck(@Value("${server.port:8080}") String serverPort,
+                 @Value("${server.address:}") String serverAddress,
+                 WebhookDebugStore debugStore) {
         this.serverPort = serverPort;
         this.serverAddress = serverAddress;
         this.debugStore = debugStore;

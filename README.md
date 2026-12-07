@@ -867,19 +867,29 @@ feishu:
 src/main/java/com/yiyu/mergebot/
 ├── MergeBotApplication.java      启动类
 ├── config/                       配置读取、启动前校验（缺关键配置直接不让启动）
-├── check/
-│   └── SelfCheckService.java     一键自检的 21 项检查（只读，唯一副作用是那张自检卡）
+├── check/                        一键自检：四组检查各一个类，SelfCheckService 只做编排和渲染
+│   ├── SelfCheckService.java     跑检查、编编号、出报告（只读，唯一副作用是那张自检卡）
+│   ├── SelfCheckReport.java      报告的数据结构（分组 / 条目 / 四级结论）
+│   ├── ConfigCheck.java          第一组：配置文件本身对不对
+│   ├── YunxiaoCheck.java         第二组：云效令牌、读权限、仓库编号
+│   ├── FeishuCheck.java          第三组：飞书凭证、每个配置群、长连接、发消息
+│   └── RuntimeCheck.java         第四组：监听地址、JDK、配置来源、最近一次 Webhook
 ├── feishu/
 │   ├── FeishuWsRunner.java       飞书长连接（连上之后挂住，不自己重连）
-│   ├── FeishuMessageService.java 发卡片、查群成员、查操作人姓名（带缓存）、群探测
-│   ├── CardFactory.java          拼卡片：待审批卡、结果卡
+│   ├── FeishuMessageService.java 查群成员、查操作人姓名（带缓存）、群探测
+│   ├── FeishuSender.java         发卡片、发群消息、发私聊
+│   ├── CardFactory.java          拼卡片：待审批卡、确认卡、结果卡、自检卡
+│   ├── CardJson.java             卡片用的 JSON/转义/时间/宽度截断工具
+│   ├── MentionResolver.java      把仓库路径换成该 @ 的人（按项目所在群取 open_id）
+│   ├── ChatRouter.java           仓库路径 → 目标群 chat-id
 │   └── CardActionHandler.java    点按钮之后的完整流程（权限→状态→合并→改卡）
 ├── web/
 │   ├── YunxiaoWebhookController.java   接收云效推送（直连形态的主链路）
 │   ├── YunxiaoInternalController.java  内部入口，给监听服务转发用（默认关闭）
 │   ├── WebhookDispatchService.java     两个入口共用的处理逻辑（解析→查状态→发卡）
 │   ├── FlowWebhookController.java      接收流水线调用（备用）
-│   └── TestController.java             调试接口 /test/*（含 /test/doctor）
+│   ├── TestController.java             调试接口 /test/*（含 /test/doctor）
+│   └── vo/                             /test/* 的出参对象，统一 {success, message, data}
 ├── yunxiao/                      云效接口封装、字段归一化
 ├── support/                      去重、分布式锁、审计日志、文本工具
 └── poll/                         定时轮询待合并请求（没有公网时用）
