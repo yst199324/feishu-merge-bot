@@ -150,8 +150,14 @@ public class FlowWebhookController {
             mr = yunxiaoClient.getChangeRequest(repoId, localId);
             List<CommitItem> commits = yunxiaoClient.commitsFor(repoId,
                     mr.getSourceBranch(), mr.getTargetBranch());
-            String card = cardFactory.approvalCard(repoName, repoId, localId, mr, commits,
-                    yunxiaoClient.webUrlFor(repoName, localId, mr));
+            // 流水线传进来的通常只是短名（store-web-new），@ 人规则匹配的是完整路径
+            // （1998java/user_center）。能查到完整路径就用完整的，查不到再退回短名。
+            String repoPath = yunxiaoClient.getRepositoryName(repoId);
+            if (!StringUtils.hasText(repoPath)) {
+                repoPath = repoName;
+            }
+            String card = cardFactory.approvalCard(repoPath, repoId, localId, mr, commits,
+                    yunxiaoClient.webUrlFor(repoPath, localId, mr));
             messageId = messageService.sendCard(feishuProps.getChatId(), card);
         } catch (RuntimeException e) {
             // 卡片没发出去就必须撤掉名额，否则流水线下一次 push（几秒后就可能发生）

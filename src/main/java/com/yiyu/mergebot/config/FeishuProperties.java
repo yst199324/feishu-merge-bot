@@ -54,4 +54,40 @@ public class FeishuProperties {
      * 填 0 表示每次判断都重新拉。
      */
     private int groupMemberCacheSeconds = 300;
+
+    /**
+     * 待审批卡片的 @ 人规则。
+     *
+     * 为什么按前缀、不按仓库 ID：仓库几十上百个，逐个配一遍等于给自己造了一张迟早过期的表。
+     * 按代码组前缀配只需要几条，新仓库自动继承，人员变动也只改这一处。
+     *
+     * 为什么用列表而不是 Map：Spring 绑定 Map 的键时会把键里的斜杠去掉，
+     * 「1998java/user_center」会变成「1998javauser_center」，规则静默失效。
+     * 写成列表后前缀是普通值，斜杠能原样保留。
+     */
+    private List<MentionRule> mentionRules = new ArrayList<>();
+
+    /**
+     * 一条 @ 人规则：仓库完整路径以 prefix 开头时，@ people 里的这些人。
+     *
+     * 一个 prefix 可以配多个人；同一个人也可以出现在多条规则里，生成 at 标签时会自动去重。
+     * 匹配的是仓库完整路径（形如 1998java/user_center），不是字符串包含：
+     * 配 "1998java/" 只命中 1998java 组下的仓库，不会误伤 1998java-old 这种同名前缀。
+     */
+    @Data
+    public static class MentionRule {
+        /** 仓库完整路径前缀，如 "1998java/" 或 "1998java/user_center" */
+        private String prefix;
+
+        /** 要 @ 的人：飞书群里的显示名，或 ou_ 开头的 open_id */
+        private List<String> people = new ArrayList<>();
+    }
+
+    /**
+     * 仓库路径没命中任何前缀规则时是否 @所有人。
+     *
+     * 注意飞书的一个坑：群里如果开了「仅群主和群管理员可 @所有人」，且机器人不是管理员，
+     * 带 @所有人 的卡片会直接发送失败。真遇到就把这项关掉，改成没人可 @ 时只发普通卡片。
+     */
+    private boolean mentionFallbackAll = true;
 }

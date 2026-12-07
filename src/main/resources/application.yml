@@ -143,6 +143,34 @@ feishu:
   # 所以刚被移出群的人，最迟这么久之后点不动；刚被拉进群的人立刻能点。
   group-member-cache-seconds: 300
 
+  # 待审批卡片按「仓库完整路径前缀」@ 人。
+  #
+  # 为什么按前缀、不按仓库 ID：仓库多了以后逐个配根本维护不过来。
+  # 这里一条规则对应一个代码组，新仓库自动继承；人员变动只改这一处。
+  # 每条规则是「仓库完整路径以 prefix 开头 -> 要 @ 的人」。
+  # 直接写飞书群里的显示名即可（如「张三」），程序会按群成员名单换成 open_id；
+  # 也兼容直接写 ou_ 开头的 open_id。
+  # 一个人可以出现在多条规则里，卡片里只会 @ 一次；同名的人会全部 @。
+  # prefix 可以写代码组（1998-web/），也可以精确到仓库（1998java/user_center）。
+  #
+  # 下例含义：
+  #   1998-web/ 开头的仓库（如 1998-web/pcWeb）@ XXX
+  #   1998java/ 开头的仓库（如 1998java/user_center）@ YYY 和 ZZ
+  mention-rules:
+    - prefix: "1998-web/"
+      people:
+        - "XXX"
+    - prefix: "1998java/"
+      people:
+        - "YYY"
+        - "ZZ"
+
+  # 仓库路径没命中上面任何规则时是否 @所有人。
+  # 注意：群里若开了「仅群主和群管理员可 @所有人」，而机器人不是管理员，
+  # 带 @所有人 的卡片会发送失败。遇到这种情况把它改成 false，
+  # 未命中的仓库就只发普通卡片、不 @ 任何人。
+  mention-fallback-all: true
+
 yunxiao:
   # 云效服务接入点。中心版/Region 版都用这个域名
   domain: https://openapi-rdc.aliyuncs.com

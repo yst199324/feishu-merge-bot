@@ -24,10 +24,12 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -77,6 +79,17 @@ public class FeishuMessageService {
 
     /** 审批群成员 open_id 集合，整批缓存 */
     private volatile Set<String> memberIds = Collections.emptySet();
+
+    /**
+     * 群成员「显示名 -> open_id 列表」。
+     *
+     * 卡片 @ 人只认 open_id，但运维配规则时记名字最自然，所以在这里顺手存一份映射。
+     * 群成员接口本来就带 name 字段（判断权限时已经拉过名单），不需要额外的通讯录权限。
+     *
+     * 值用列表而不是单个 id：群里可能有两个同名的人，配置里写一个名字时两个都 @，
+     * 不做猜测性取舍（少 @ 一个人比多 @ 一个人更容易漏事）。
+     */
+    private volatile Map<String, List<String>> memberNames = Collections.emptyMap();
 
     /** 上面这份缓存的有效期截止时刻 */
     private volatile long memberCacheExpireAt = 0L;
@@ -332,6 +345,35 @@ public class FeishuMessageService {
     }
 
     /**
+     * 用飞书群里的显示名换 open_id 列表，给 @ 人规则用。
+     *
+     * 为什么不调用「按名字搜索用户」接口：那个接口只能用用户身份调用，
+     * 机器人只有应用身份；而群成员列表本来就带 name，拉一次就能用，复用同一份缓存。
+     *
+     * 群里有两个同名的人时返回两个 id，由调用方全部 @——漏 @ 一个人比多 @ 一个人更容易误事。
+     */
+    public List<String> openIdsByName(String name) {
+        String key = name == null ? "" : name.trim();
+        if (key.isEmpty()) {
+            return Collections.emptyList();
+        }
+        String chatId = props.getChatId();
+        if (!StringUtils.hasText(chatId)) {
+            return Collections.emptyList();
+        }
+        if (memberNames.isEmpty() || System.currentTimeMillis() > memberCacheExpireAt) {
+            refreshMembers(chatId);
+        }
+        List<String> hit = memberNames.get(key);
+        if (hit == null) {
+            // 名单里没有这个名字：可能是刚进群的人，强制刷一次再判
+            refreshMembers(chatId, true);
+            hit = memberNames.get(key);
+        }
+        return hit == null ? Collections.emptyList() : hit;
+    }
+
+    /**
      * 判断某个用户是不是审批群的成员。
      *
      * 实现说明：飞书有个"判断用户是否在群里"的接口，但那个接口只带 chat_id，
@@ -391,6 +433,7 @@ public class FeishuMessageService {
         //   - 退群的人最多在缓存有效期（300 秒）内还能点，这个可以接受。
         // 加限流换不来什么，反而会让"刚进群的人第一次点击"被上一次刷新挡住而误拒。
         Set<String> ids = new HashSet<>();
+        Map<String, List<String>> names = new HashMap<>();
         String pageToken = null;
         try {
             for (int page = 0; page < MAX_MEMBER_PAGES; page++) {
@@ -408,8 +451,19 @@ public class FeishuMessageService {
                 ListMember[] items = resp.getData().getItems();
                 if (items != null) {
                     for (ListMember item : items) {
-                        if (item != null && StringUtils.hasText(item.getMemberId())) {
-                            ids.add(item.getMemberId());
+                        if (item == null || !StringUtils.hasText(item.getMemberId())) {
+                            continue;
+                        }
+                        ids.add(item.getMemberId());
+                        String name = item.getName();
+                        if (StringUtils.hasText(name)) {
+                            List<String> sameName = names.get(name.trim());
+                            if (sameName == null) {
+                                sameName = new ArrayList<>();
+                                names.put(name.trim(), sameName);
+                            }
+                            // 同名的人都记下来，配置里写一个名字时全部 @
+                            sameName.add(item.getMemberId());
                         }
                     }
                 }
@@ -423,6 +477,12 @@ public class FeishuMessageService {
             }
             int ttl = props.getGroupMemberCacheSeconds();
             memberIds = Collections.unmodifiableSet(ids);
+            // 值也包成不可变：openIdsByName 会把列表直接给调用方，避免有人误改缓存
+            Map<String, List<String>> frozenNames = new HashMap<>();
+            for (Map.Entry<String, List<String>> e : names.entrySet()) {
+                frozenNames.put(e.getKey(), Collections.unmodifiableList(e.getValue()));
+            }
+            memberNames = Collections.unmodifiableMap(frozenNames);
             memberCacheExpireAt = now + Math.max(ttl, 0) * 1000L;
             log.info("审批群成员已刷新，共 {} 人，缓存 {} 秒", ids.size(), ttl);
         } catch (Exception e) {

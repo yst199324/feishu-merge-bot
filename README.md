@@ -408,6 +408,7 @@ cp .env.example .env
 几个值得知道的默认值（这些不敏感，留在 yml 里就行）：
 
 - `feishu.allow-group-members: true` —— **审批群里的人都能点按钮**，加人减人自动生效，不用维护名单（推荐就用这个）
+- `feishu.mention-rules` —— 待审批卡按项目前缀 @ 人，**写在 `application.yml` 的 `feishu:` 下面，不是 `.env`**；不配就只发卡片、不 @ 人（详见第十一章）
 - `TEST_ENDPOINTS`（写在 `.env` 里）—— 调试接口 `/test/*` 的开关，**默认关闭**（不写就是关的）。本地调试要在 `.env` 里写 `true`，服务器上一律不写
 - `mergebot.log-webhook-raw: true` —— 把云效推来的报文原文打进日志，排错全靠它
 
@@ -424,7 +425,7 @@ mvn clean package
 
 产物固定叫 `target/merge-bot.jar`（`pom.xml` 里锁了名字，文档里的命令不用跟着版本号改）。
 
-**这一步会顺带跑完所有单元测试**，现在一共 71 个用例，全绿才算通过（数量会随迭代增加，看总数不为 0、失败为 0 就行）。只想跑测试、不打包：
+**这一步会顺带跑完所有单元测试**，现在一共 120 多个用例，全绿才算通过（数量会随迭代增加，看总数不为 0、失败为 0 就行）。只想跑测试、不打包：
 
 ```bash
 mvn test
@@ -791,8 +792,36 @@ mergebot:
 | `feishu.allow-group-members` | true | 是否允许审批群成员点按钮 |
 | `feishu.allowed-open-ids` | 空 | 固定白名单，和上一条是"或"关系。一般不用填 |
 | `feishu.group-member-cache-seconds` | 300 | 群成员判断结果缓存多久。刚被移出群的人最迟这么久之后点不动，刚进群的人立刻能点 |
+| `feishu.mention-rules` | 空 | 待审批卡按仓库完整路径前缀 @ 人。写群显示名或 `ou_` 开头的 open_id，见下方示例 |
+| `feishu.mention-fallback-all` | true | 仓库没命中任何前缀规则时是否 @所有人。群里限制「仅管理员可 @所有人」且机器人不是管理员时改 `false`，否则卡片会发不出去 |
 
 > `open_id` 是按应用算的：同一个人在别的飞书应用里的 open_id 跟这里不一样。写错了会一直提示没权限。想看自己的 open_id，在群里随便点一次卡片，提示气泡里会写。
+
+#### 按项目前缀 @ 人（`feishu.mention-rules`）
+
+待审批卡片可以按仓库完整路径前缀 @ 对应负责人。配置放在 `feishu:` 下面，**注意缩进**（YAML 靠空格分层，不能用 Tab）：
+
+```yaml
+feishu:
+  mention-rules:
+    - prefix: "1998-web/"
+      people:
+        - "前端同事显示名"
+    - prefix: "1998java/"
+      people:
+        - "你的显示名"
+        - "另一位后端显示名"
+  mention-fallback-all: true
+```
+
+规则说明：
+
+- `prefix` 匹配的是**仓库完整路径开头**：`1998java/` 命中 `1998java/user_center`，不会命中 `1998java-old/user_center`；也可以精确到某个仓库，如 `1998java/user_center`。
+- `people` 直接写飞书群里的显示名即可，程序会按群成员名单换成 open_id；也兼容直接写 `ou_` 开头的 open_id。
+- 一个 `prefix` 可以配多个人；同一个人出现在多条规则里，卡片只 @ 一次；群里有人重名时，这几个同名的人会全部 @。
+- 名字必须和群里显示的一致，写错了日志会 warn 并跳过这次 @。
+- `mention-fallback-all: true` 表示没命中任何规则时 @所有人。**如果群里开了「仅群主和群管理员可 @所有人」而机器人不是管理员，带 @所有人 的卡片会发送失败**，这时改成 `false`。
+- 结果卡是原消息的原地更新，不会再次 @ 人，避免重复打扰。
 
 ### 云效
 
@@ -868,6 +897,8 @@ tail -f logs/merge-bot-info.log
 | 点按钮提示"没有合并权限" | `im:chat.members:read` 没开，或者开了没发版 |
 | 点「复制」提示私聊发送失败 | 机器人发不了这个人的单聊：①开发者后台 → 应用可用范围里有没有这个人 ②`im:message:send_as_bot` 有没有发版。临时办法是先点「在云效打开」，从浏览器地址栏复制 |
 | 卡片上操作人显示"未知用户（末 6 位）" | 缺通讯录权限，开 `contact:contact.base:readonly` |
+| 待审批卡没有 @ 任何人 | 查 `feishu.mention-rules`：`prefix` 要和仓库完整路径开头一致（如 `1998java/`），`people` 里的名字要和群里显示名一致。日志搜「找不到对应的 open_id」 |
+| 待审批卡发送失败，群里配置了仅管理员可 @所有人 | 机器人不是管理员时带 @所有人 的卡片会发不出去。把 `feishu.mention-fallback-all` 改成 `false`，或在群里允许机器人 @所有人 |
 | 报 `403 Current token has no permission to api` | 云效令牌少勾权限，不是账号没权限。改令牌权限即可，令牌值不变、不用重启 |
 | 同一个请求重开两次，只收到一张卡 | 老版本的问题，已修。现在按云效的投递编号去重，每次重开都会发新卡 |
 | 合并报"云效令牌失效或权限不足" | 令牌被删、权限被改、或账号停用。服务会往群里发一条带处理步骤的提醒 |

@@ -2,8 +2,10 @@ package com.yiyu.mergebot.feishu;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.yunxiao.CommitItem;
 import com.yiyu.mergebot.yunxiao.MrView;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.time.Instant;
@@ -28,6 +30,23 @@ import java.util.Map;
 public class CardFactory {
 
     private final ObjectMapper mapper = new ObjectMapper();
+
+    private final MentionResolver mentionResolver;
+
+    /**
+     * 给单元测试用的构造器：没有配置规则时不 @ 任何人。
+     * 测试只关心卡片骨架和文案，不应该因为默认开了「未命中 @所有人」就平白多出一行。
+     */
+    public CardFactory() {
+        FeishuProperties defaults = new FeishuProperties();
+        defaults.setMentionFallbackAll(false);
+        this.mentionResolver = new MentionResolver(defaults);
+    }
+
+    @Autowired
+    public CardFactory(MentionResolver mentionResolver) {
+        this.mentionResolver = mentionResolver;
+    }
 
     /**
      * 待审批卡片（带提交内容和云效链接）。
@@ -80,6 +99,14 @@ public class CardFactory {
                                     String commitBlock, String commitLine, String webUrl) {
         List<Object> elements = new ArrayList<>();
         elements.add(markdown(summary(repoName, repoId, localId, mr)));
+
+        // @ 负责人。标签由 MentionResolver 生成，这里**刻意不经过 esc()**：
+        // 卡片里的 at 标签是 <at id="ou_xxx"></at>，转义后飞书只会当成一串普通文字。
+        // 只加在待审批卡上：结果卡是同一条消息的原地更新，再 @ 一次属于重复打扰。
+        String mentions = mentionResolver.atTags(repoName);
+        if (!mentions.isEmpty()) {
+            elements.add(markdown(mentions));
+        }
 
         // 说明：审核的人最先想知道"这个改动是干什么的"，没有的话明确写"未填写"，
         // 而不是悄悄省略——省略会让人以为是卡片渲染出了问题

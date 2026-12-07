@@ -100,7 +100,15 @@ public class MergeRequestPoller {
     }
 
     private void scanRepo(String repoId, Set<String> seen) {
-        String repoName = poll.getRepoNames().getOrDefault(repoId, repoId);
+        String repoName = poll.getRepoNames().get(repoId);
+        if (!StringUtils.hasText(repoName)) {
+            // @ 人规则匹配的是「1998java/xxx」这种完整路径；只拿数字 repoId 永远匹配不上，
+            // 会一律落进 @所有人。配置里没写名字时向云效补查一次（结果有缓存）。
+            repoName = yunxiao.getRepositoryName(repoId);
+        }
+        if (!StringUtils.hasText(repoName)) {
+            repoName = repoId;
+        }
         List<MrItem> items = yunxiao.listOpenChangeRequests(repoId);
         log.debug("仓库 {} 待合并请求 {} 条", repoName, items.size());
 
