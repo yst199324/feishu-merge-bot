@@ -450,9 +450,11 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
         // 用 step 变量把失败精确归到"哪一步"，比给每段套 try-catch 干净，
         // 也不会出现"查详情失败却记成合并失败"这种把排查带偏的情况
         audit.stepError(step.label(), rootMessage(e), e);
-        // 确认阶段失败时**不撤销**幂等登记：这时候很可能已经合上了，
-        // 让用户重试等于又合一次；保留登记，重试时会给出"当前状态"的准确结论
-        if (step != Step.CONFIRMING) {
+        // 只有"查详情"阶段能确定什么都没发生，才撤销登记。
+        // 调过合并接口之后（MERGE_CALLED / CONFIRMING）结果未知，保留登记：
+        // 重试会走 alreadyHandled 按云效真实状态给结论——既不会二次合并，
+        // 卡片也会恢复成待审批，用户照样能立刻再点。
+        if (step == Step.LOADING_MR) {
             idempotent.forget(idemKey);
         }
         if (step == Step.LOADING_MR) {
@@ -572,9 +574,11 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
                 return respondServiceUnavailable(resp, audit, idemKey, step.label(), e);
             }
             audit.stepError(step.label(), rootMessage(e), e);
-            // 没成功就撤销登记，允许立刻重试
-            idempotent.forget(idemKey);
+            // 和 doMerge 同一条规矩：只有"查详情"阶段能确定什么都没发生，才撤销登记。
+            // 调过关闭接口之后结果未知，保留登记，重试走 alreadyHandled 按云效真实状态
+            // 给结论——不会盲目再关一次，卡片也会恢复成待审批供重试。
             if (step == Step.LOADING_MR) {
+                idempotent.forget(idemKey);
                 return fail(resp, audit, MrView.of(null), "失败", "查合并请求详情失败：" + rootMessage(e));
             }
             return failOnYunxiao(resp, audit, repoId, localId, e);

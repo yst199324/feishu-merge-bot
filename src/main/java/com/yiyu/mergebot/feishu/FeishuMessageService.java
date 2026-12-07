@@ -603,10 +603,6 @@ public class FeishuMessageService {
         return null;
     }
 
-    public String defaultChatId() {
-        return props.getChatId();
-    }
-
     /**
      * 群探测结果，供自检使用。
      */

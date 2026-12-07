@@ -1,6 +1,9 @@
 package com.yiyu.mergebot.feishu;
 
 import com.lark.oapi.event.EventDispatcher;
+import com.lark.oapi.service.im.ImService;
+import com.lark.oapi.service.im.v1.model.P2ChatAccessEventBotP2pChatEnteredV1;
+import com.lark.oapi.service.im.v1.model.P2ChatAccessEventBotP2pChatEnteredV1Data;
 import com.lark.oapi.ws.Client;
 import com.yiyu.mergebot.config.FeishuProperties;
 import lombok.extern.slf4j.Slf4j;
@@ -72,6 +75,23 @@ public class FeishuWsRunner implements ApplicationRunner, DisposableBean {
         EventDispatcher dispatcher = EventDispatcher.newBuilder("", "")
                 // 长连接模式下这两个参数保持空字符串
                 .onP2CardActionTrigger(cardActionHandler)
+                // 「用户进入机器人会话」本服务用不到（内部群没人走单聊入口），
+                // 但开发者后台可能还订阅着。不注册处理器时 SDK 会抛
+                // HandlerNotFoundException，飞书按失败重推，日志会被这一个事件刷满。
+                // 注册一个空处理器兜住：后台怎么订阅都不会报错，真要排查也能在 DEBUG 看到。
+                .onP2ChatAccessEventBotP2pChatEnteredV1(
+                        new ImService.P2ChatAccessEventBotP2pChatEnteredV1Handler() {
+                            @Override
+                            public void handle(P2ChatAccessEventBotP2pChatEnteredV1 event) {
+                                P2ChatAccessEventBotP2pChatEnteredV1Data data =
+                                        event == null ? null : event.getEvent();
+                                if (data != null) {
+                                    log.debug("有人进入机器人单聊 chatId={} openId={}", data.getChatId(),
+                                            data.getOperatorId() == null
+                                                    ? "" : data.getOperatorId().getOpenId());
+                                }
+                            }
+                        })
                 .build();
 
         // 握手阶段（取连接地址 + 建 WebSocket）是阻塞的，所以放独立线程，

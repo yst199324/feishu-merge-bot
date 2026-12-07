@@ -30,6 +30,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -131,6 +133,35 @@ class CardActionHandlerTest {
         assertNotNull(resp.getToast());
         assertTrue(resp.getToast().getContent().contains("查合并请求详情失败"),
                 "应点明失败发生在查详情阶段：" + resp.getToast().getContent());
+    }
+
+    @Test
+    @DisplayName("调过合并接口之后失败：保留幂等登记，重试不会二次合并")
+    void mergeFailureAfterWriteKeepsIdempotent() throws Exception {
+        when(yunxiao.getChangeRequest(eq(REPO_ID), eq(LOCAL_ID))).thenReturn(mergeableView());
+        when(yunxiao.merge(eq(REPO_ID), eq(LOCAL_ID)))
+                .thenThrow(new YunxiaoException(YunxiaoException.Kind.SERVICE_UNAVAILABLE,
+                        "云效接口调用失败（网络或超时）：Read timed out"));
+
+        handler.handle(mergeOkEvent());
+        // 第二次点击同一个动作：登记还在（60 秒内），应走重复点击处理，不能重新调合并接口
+        handler.handle(mergeOkEvent());
+
+        verify(yunxiao, times(1)).merge(eq(REPO_ID), eq(LOCAL_ID));
+    }
+
+    @Test
+    @DisplayName("调过关闭接口之后失败：保留幂等登记，重试不会盲目再关一次")
+    void closeFailureAfterWriteKeepsIdempotent() throws Exception {
+        when(yunxiao.getChangeRequest(eq(REPO_ID), eq(LOCAL_ID))).thenReturn(mergeableView());
+        when(yunxiao.close(eq(REPO_ID), eq(LOCAL_ID)))
+                .thenThrow(new YunxiaoException(YunxiaoException.Kind.SERVICE_UNAVAILABLE,
+                        "云效接口调用失败（网络或超时）：Read timed out"));
+
+        handler.handle(cardEvent("close", "oc_test"));
+        handler.handle(cardEvent("close", "oc_test"));
+
+        verify(yunxiao, times(1)).close(eq(REPO_ID), eq(LOCAL_ID));
     }
 
     @Test
