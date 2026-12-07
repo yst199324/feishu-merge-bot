@@ -5,6 +5,7 @@ import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.yunxiao.MrView;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -28,7 +29,6 @@ class CardFactoryMentionTest {
         rule.setPrefix("1998java/");
         rule.setPeople(Arrays.asList(people));
         props.getMentionRules().add(rule);
-        props.setMentionFallbackAll(true);
         return new CardFactory(new MentionResolver(props));
     }
 
@@ -49,12 +49,55 @@ class CardFactoryMentionTest {
     }
 
     @Test
-    @DisplayName("未命中的仓库走 @所有人")
-    void approvalCardFallbackAll() throws Exception {
+    @DisplayName("未命中前缀的仓库只发普通卡片，不 @ 任何人")
+    void approvalCardPlainWhenUnmatched() throws Exception {
         String json = factory("ou_lead").approvalCard(
                 "other-group/demo", "2813489", "36", mr(), Collections.emptyList(), "");
 
-        assertTrue(json.contains("<at id=all></at>"));
+        assertFalse(json.contains("<at "), "未命中不应该出现任何 at 标签");
+    }
+
+    @Test
+    @DisplayName("命中前缀但没配成员：卡片照常发，只是不 @ 人")
+    void approvalCardPlainWhenNoPeople() throws Exception {
+        FeishuProperties props = new FeishuProperties();
+        FeishuProperties.MentionRule rule = new FeishuProperties.MentionRule();
+        rule.setPrefix("1998-web/");
+        rule.setChatId("oc_web");
+        props.getMentionRules().add(rule);
+        CardFactory factory = new CardFactory(new MentionResolver(props));
+
+        String json = factory.approvalCard(
+                "1998-web/pcWeb", "2813489", "36", mr(), Collections.emptyList(), "");
+
+        assertFalse(json.contains("<at "), "只配群不配人时应该发普通卡片");
+        assertTrue(json.contains("pcWeb"), "卡片本身要正常生成，不能因为没配人就不发");
+    }
+
+    @Test
+    @DisplayName("恢复待审批卡也按项目路由：不传群时用规则里的群解析显示名，不回落默认群")
+    void restoreCardUsesRoutedChat() throws Exception {
+        FeishuProperties props = new FeishuProperties();
+        props.setChatId("oc_default");
+        FeishuProperties.MentionRule rule = new FeishuProperties.MentionRule();
+        rule.setPrefix("1998java/");
+        rule.setChatId("oc_java");
+        rule.setPeople(Arrays.asList("张三"));
+        props.getMentionRules().add(rule);
+
+        FeishuMessageService service = Mockito.mock(FeishuMessageService.class);
+        Mockito.when(service.openIdsByName("张三", "oc_java"))
+                .thenReturn(Collections.singletonList("ou_java_zhangsan"));
+        // 默认群名单里没有这个人：一旦回落默认群，这行 @ 就会消失
+        Mockito.when(service.openIdsByName("张三", "oc_default"))
+                .thenReturn(Collections.emptyList());
+
+        CardFactory factory = new CardFactory(new MentionResolver(props, service));
+        String json = factory.approvalCardFromCallback(
+                "1998java/user_center", "2813489", "36", mr(), "最近提交一行", "");
+
+        assertTrue(json.contains("ou_java_zhangsan"),
+                "恢复卡片必须用规则里的群解析显示名，不能回落默认群");
     }
 
     @Test

@@ -66,7 +66,8 @@ class YunxiaoWebhookControllerTest {
 
         CardFactory cardFactory = mock(CardFactory.class);
         when(cardFactory.approvalCard(anyString(), anyString(), anyString(), any(MrView.class),
-                any(), anyString(), anyBoolean())).thenReturn("{}");
+                any(), anyString(), anyBoolean(), org.mockito.ArgumentMatchers.nullable(String.class)))
+                .thenReturn("{}");
 
         messageService = mock(FeishuMessageService.class);
         when(messageService.sendCard(anyString(), anyString())).thenReturn("om_test");

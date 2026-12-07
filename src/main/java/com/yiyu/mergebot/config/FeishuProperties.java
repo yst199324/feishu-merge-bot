@@ -68,6 +68,27 @@ public class FeishuProperties {
     private List<MentionRule> mentionRules = new ArrayList<>();
 
     /**
+     * 有没有任何可用的目标群：默认审批群，或任意一条规则里配了 chat-id。
+     *
+     * 轮询的启动判断用它。只看默认群的话，「按项目分群、不设默认群」的部署会让轮询整个不跑，
+     * 但那些配了规则群的仓库本来是能正常发的。
+     */
+    public boolean hasAnyChatTarget() {
+        if (chatId != null && !chatId.trim().isEmpty()) {
+            return true;
+        }
+        if (mentionRules == null) {
+            return false;
+        }
+        for (MentionRule rule : mentionRules) {
+            if (rule != null && rule.getChatId() != null && !rule.getChatId().trim().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * 一条 @ 人规则：仓库完整路径以 prefix 开头时，@ people 里的这些人。
      *
      * 一个 prefix 可以配多个人；同一个人也可以出现在多条规则里，生成 at 标签时会自动去重。
@@ -79,15 +100,21 @@ public class FeishuProperties {
         /** 仓库完整路径前缀，如 "1998java/" 或 "1998java/user_center" */
         private String prefix;
 
-        /** 要 @ 的人：飞书群里的显示名，或 ou_ 开头的 open_id */
+        /**
+         * 要 @ 的人：飞书群里的显示名，或 ou_ 开头的 open_id。
+         *
+         * 留空表示这条规则只决定卡片发到哪个群，不 @ 任何人（卡片照常发）。
+         * 只有显式写 "all" 才会 @所有人。
+         */
         private List<String> people = new ArrayList<>();
-    }
 
-    /**
-     * 仓库路径没命中任何前缀规则时是否 @所有人。
-     *
-     * 注意飞书的一个坑：群里如果开了「仅群主和群管理员可 @所有人」，且机器人不是管理员，
-     * 带 @所有人 的卡片会直接发送失败。真遇到就把这项关掉，改成没人可 @ 时只发普通卡片。
-     */
-    private boolean mentionFallbackAll = true;
+        /**
+         * 命中这条规则时，卡片发到哪个群（oc_ 开头的会话 ID）。
+         *
+         * 不填就继续找下一条命中的规则；都不填才回落到 feishu.chat-id。
+         * 多条规则同时命中时，**第一条配了 chat-id 的规则**决定投递群，
+         * 所以规则顺序就是群路由的优先级。
+         */
+        private String chatId;
+    }
 }

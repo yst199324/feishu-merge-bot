@@ -58,6 +58,13 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
     private final IdempotentStore idempotent;
     private final MrLocks mrLocks;
     private final AuditLog auditLog;
+    /**
+     * 按项目路径算目标群。
+     *
+     * 所有「群」的判断都以它为准：权限校验用哪个群的名单、令牌提醒发到哪个群、
+     * 卡片发到哪个群，必须是同一套口径。用回调里的群或者默认群都会在配置变更后对不上。
+     */
+    private final ChatRouter chatRouter;
     private final ObjectMapper mapper = new ObjectMapper();
 
     /** 令牌问题提醒的最小间隔：一小时内只往群里发一次，避免连点几次刷屏 */
@@ -114,7 +121,8 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
                              FeishuMessageService messageService,
                              IdempotentStore idempotent,
                              MrLocks mrLocks,
-                             AuditLog auditLog) {
+                             AuditLog auditLog,
+                             ChatRouter chatRouter) {
         this.props = props;
         this.cardFactory = cardFactory;
         this.yunxiao = yunxiao;
@@ -122,6 +130,7 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
         this.idempotent = idempotent;
         this.mrLocks = mrLocks;
         this.auditLog = auditLog;
+        this.chatRouter = chatRouter;
     }
 
     @Override
@@ -136,80 +145,130 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
                 return resp;
             }
 
-            String openId = data.getOperator() == null ? "" : data.getOperator().getOpenId();
-            String messageId = data.getContext() == null ? "" : data.getContext().getOpenMessageId();
-            String chatId = data.getContext() == null ? "" : data.getContext().getOpenChatId();
-            Map<String, Object> value = data.getAction() == null || data.getAction().getValue() == null
-                    ? Collections.<String, Object>emptyMap()
-                    : data.getAction().getValue();
-
-            String act = str(value.get("act"));
-            String repoId = str(value.get("repo"));
-            String localId = str(value.get("mr"));
-            String repoName = str(value.get("name"));
-            // 待审批卡上的「最近提交」那一行，由按钮值带回来。结果卡是整张替换的，
-            // 服务端没有旧卡片内容，只能靠这个字段把它带过来（不额外调云效接口）
-            String commitLine = str(value.get("commit"));
-            // Webhook 报文里云效自己给的链接，结果卡的「去云效查看」直接用它
-            String webUrl = str(value.get("url"));
-
+            CallbackParams p = parseParams(data);
             // 先建记录，**刻意先不查姓名**：查姓名要打飞书通讯录接口，
             // 没通过权限校验的点击不该浪费那一次调用。先用 id 末 6 位占位，通过后再补真名。
-            audit = new AuditEntry(act, "未知用户（" + tail6(openId) + "）", openId, chatId, messageId,
-                    repoName, repoId, localId, commitLine, webUrl);
+            audit = new AuditEntry(p.act, "未知用户（" + tail6(p.openId) + "）", p.openId, p.chatId,
+                    p.messageId, p.repoName, p.repoId, p.localId, p.commitLine, p.webUrl);
             // 起点日志：后面每一条都带同一个 trace，能直接串起来
-            audit.step("收到点击", "act=" + act + " openId=" + tail6(openId)
-                    + " 项目=" + repoName + " mr=" + localId + " 消息=" + messageId);
+            audit.step("收到点击", "act=" + p.act + " openId=" + tail6(p.openId)
+                    + " 项目=" + p.repoName + " mr=" + p.localId + " 消息=" + p.messageId);
 
             // 「复制」只把卡片上已有的链接私发回点击人：不改任何数据、也不需要仓库和请求编号，
             // 所以提前分出去，不走人员/参数校验——卡片被转发出去之后，
             // 谁点都只是拿到他自己屏幕上就能看到的那个地址，和读卡片同等权限。
             // 合并、拒绝这些写操作一个都不放过 checkClickable。
-            if ("copy".equals(act)) {
-                return copyLink(resp, audit, openId);
+            if ("copy".equals(p.act)) {
+                return copyLink(resp, audit, p.openId);
             }
 
-            if (!checkClickable(audit, resp, openId, act, repoId, localId)) {
+            String targetChatId = resolveTargetChat(p);
+            if (!checkClickable(audit, resp, p.openId, p.act, p.repoId, p.localId, targetChatId)) {
                 return resp;   // 不通过的原因已经写进 toast、日志和审计
             }
 
             // 人员和参数都过了，这时才值得花一次飞书接口查姓名（有 10 分钟缓存兜着）
-            audit.operator(messageService.displayName(openId));
+            audit.operator(messageService.displayName(p.openId));
 
-            switch (act) {
-                case "merge":
-                    return showConfirmCard(resp, audit, repoName, repoId, localId);
-                case "cancel":
-                    return restoreApprovalCard(resp, audit, repoName, repoId, localId);
-                case "merge_ok":
-                    return doMerge(resp, audit, repoName, repoId, localId, act);
-                case "close":
-                    return doClose(resp, audit, repoName, repoId, localId, act);
-                default:
-                    audit.stepFail("动作分发", "未知操作 act=" + act);
-                    auditLog.write(audit.result("忽略", "未知操作 act=" + act));
-                    resp.setToast(toast("warning", "未知操作：" + act));
-                    return resp;
-            }
+            return dispatchAction(resp, audit, p);
         } catch (Exception e) {
-            // 落到这一层的基本是"点合并 / 点取消"在查详情时失败：这两个动作还没登记幂等，
-            // 也就没有登记要撤，卡片保持原样即可（飞书收到空 card 就不动原卡片）。
-            // 云效暂时联系不上时给统一提示，其余异常保留原始报错——排查时那句原文最有用。
-            boolean unavailable = isServiceUnavailable(e);
-            if (audit != null) {
-                audit.stepError("处理回调", rootMessage(e), e);
-                auditLog.write(audit.result(unavailable ? "未执行" : "异常",
-                        unavailable
-                                ? "云效暂时联系不上，本次没有执行：" + rootMessage(e)
-                                : "处理过程中抛异常：" + rootMessage(e)));
-            } else {
-                // 连 AuditEntry 都没建起来就挂了，只能打一条不带 trace 的
-                log.error("处理卡片回调失败（还没建起审计记录就抛异常）", e);
-            }
-            resp.setToast(toast("error",
-                    unavailable ? SERVICE_UNAVAILABLE_HINT : "处理失败：" + rootMessage(e)));
-            return resp;
+            return handleError(resp, audit, e);
         }
+    }
+
+    /** 卡片回调里我们用到的全部字段，避免 handle 里散落十几个局部变量 */
+    private static class CallbackParams {
+        String openId = "";
+        String messageId = "";
+        String chatId = "";
+        String act = "";
+        String repoId = "";
+        String localId = "";
+        String repoName = "";
+        String commitLine = "";
+        String webUrl = "";
+    }
+
+    private CallbackParams parseParams(P2CardActionTriggerData data) {
+        CallbackParams p = new CallbackParams();
+        p.openId = data.getOperator() == null ? "" : data.getOperator().getOpenId();
+        p.messageId = data.getContext() == null ? "" : data.getContext().getOpenMessageId();
+        p.chatId = data.getContext() == null ? "" : data.getContext().getOpenChatId();
+
+        Map<String, Object> value = data.getAction() == null || data.getAction().getValue() == null
+                ? Collections.<String, Object>emptyMap()
+                : data.getAction().getValue();
+        p.act = str(value.get("act"));
+        p.repoId = str(value.get("repo"));
+        p.localId = str(value.get("mr"));
+        p.repoName = str(value.get("name"));
+        // 待审批卡上的「最近提交」那一行，由按钮值带回来。结果卡是整张替换的，
+        // 服务端没有旧卡片内容，只能靠这个字段把它带过来（不额外调云效接口）
+        p.commitLine = str(value.get("commit"));
+        // Webhook 报文里云效自己给的链接，结果卡的「去云效查看」直接用它
+        p.webUrl = str(value.get("url"));
+        return p;
+    }
+
+    /**
+     * 群 ID 一律按项目路径算，不用回调里的群、更不用默认群：
+     * 卡片发到哪个群、权限按哪个群的名单校验、@ 人按哪个群的名单换 open_id，
+     * 三处必须是同一套口径。配置改了群之后，老卡片也不会拿老群的身份继续点。
+     * 回调自带的群只留在审计里用于排查。
+     */
+    private String resolveTargetChat(CallbackParams p) {
+        String targetChatId = chatRouter.chatIdFor(p.repoName);
+        if (StringUtils.hasText(p.chatId) && StringUtils.hasText(targetChatId)
+                && !p.chatId.equals(targetChatId)) {
+            log.warn("回调所在群与项目路由结果不一致，按路由结果校验 repo={} 回调群={} 路由群={}",
+                    p.repoName, p.chatId, targetChatId);
+        }
+        return targetChatId;
+    }
+
+    /** 动作分发。校验已经全部做完，这里只负责把动作交给对应的处理方法 */
+    private P2CardActionTriggerResponse dispatchAction(P2CardActionTriggerResponse resp,
+                                                       AuditEntry audit, CallbackParams p) throws Exception {
+        switch (p.act) {
+            case "merge":
+                return showConfirmCard(resp, audit, p.repoName, p.repoId, p.localId);
+            case "cancel":
+                return restoreApprovalCard(resp, audit, p.repoName, p.repoId, p.localId);
+            case "merge_ok":
+                return doMerge(resp, audit, p.repoName, p.repoId, p.localId, p.act);
+            case "close":
+                return doClose(resp, audit, p.repoName, p.repoId, p.localId, p.act);
+            default:
+                audit.stepFail("动作分发", "未知操作 act=" + p.act);
+                auditLog.write(audit.result("忽略", "未知操作 act=" + p.act));
+                resp.setToast(toast("warning", "未知操作：" + p.act));
+                return resp;
+        }
+    }
+
+    /**
+     * 兜底异常。
+     *
+     * 落到这一层的基本是"点合并 / 点取消"在查详情时失败：这两个动作还没登记幂等，
+     * 也就没有登记要撤，卡片保持原样即可（飞书收到空 card 就不动原卡片）。
+     * 云效暂时联系不上时给统一提示，其余异常保留原始报错——排查时那句原文最有用。
+     */
+    private P2CardActionTriggerResponse handleError(P2CardActionTriggerResponse resp,
+                                                    AuditEntry audit, Exception e) {
+        boolean unavailable = isServiceUnavailable(e);
+        if (audit != null) {
+            audit.stepError("处理回调", rootMessage(e), e);
+            auditLog.write(audit.result(unavailable ? "未执行" : "异常",
+                    unavailable
+                            ? "云效暂时联系不上，本次没有执行：" + rootMessage(e)
+                            : "处理过程中抛异常：" + rootMessage(e)));
+        } else {
+            // 连 AuditEntry 都没建起来就挂了，只能打一条不带 trace 的
+            log.error("处理卡片回调失败（还没建起审计记录就抛异常）", e);
+        }
+        resp.setToast(toast("error",
+                unavailable ? SERVICE_UNAVAILABLE_HINT : "处理失败：" + rootMessage(e)));
+        return resp;
     }
 
     /**
@@ -221,10 +280,11 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
      * @return true = 可以继续往下走。false 时 toast、日志、审计都已经写好
      */
     private boolean checkClickable(AuditEntry audit, P2CardActionTriggerResponse resp,
-                                   String openId, String act, String repoId, String localId) {
-        if (!allowed(openId)) {
-            audit.stepFail("权限校验", "该用户既不在白名单、也不在审批群");
-            auditLog.write(audit.result("拒绝", "该用户既不在白名单、也不在审批群"));
+                                   String openId, String act, String repoId, String localId,
+                                   String chatId) {
+        if (!allowed(openId, chatId)) {
+            audit.stepFail("权限校验", "该用户既不在白名单、也不在卡片所在群");
+            auditLog.write(audit.result("拒绝", "该用户既不在白名单、也不在卡片所在群"));
             resp.setToast(toast("error", "你没有合并权限。你的 open_id 是 " + openId));
             return false;
         }
@@ -365,33 +425,44 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
             step = Step.CONFIRMING;
             return finishMerge(resp, audit, repoName, repoId, localId, operator);
         } catch (YunxiaoException e) {
-            // ⚠️ 安全边界（设计文档 7.5），别为了"体验统一"改掉：
-            // 只有"查详情"阶段且是"云效暂时联系不上"时，才允许走"不换卡、可重试"的统一出口——
-            // 那一刻连状态都没读到，可以确定什么都没发生。
-            // 下面所有分支（尤其是"确认合并结果"）都必须换卡：只要调用过写接口（合并、关闭），
-            // 结果就是未知的，留一张还能点的卡片给用户，他再点一次就是二次合并。
-            if (step == Step.LOADING_MR && e.isServiceUnavailable()) {
-                return respondServiceUnavailable(resp, audit, idemKey, step.label(), e);
-            }
-            // 用 step 变量把失败精确归到"哪一步"，比给每段套 try-catch 干净，
-            // 也不会出现"查详情失败却记成合并失败"这种把排查带偏的情况
-            audit.stepError(step.label(), rootMessage(e), e);
-            // 确认阶段失败时**不撤销**幂等登记：这时候很可能已经合上了，
-            // 让用户重试等于又合一次；保留登记，重试时会给出"当前状态"的准确结论
-            if (step != Step.CONFIRMING) {
-                idempotent.forget(idemKey);
-            }
-            if (step == Step.LOADING_MR) {
-                return fail(resp, audit, MrView.of(null), "失败", "查合并请求详情失败：" + rootMessage(e));
-            }
-            if (step == Step.CONFIRMING) {
-                return fail(resp, audit, MrView.of(null), "失败",
-                        "合并接口已返回成功，但确认状态时出错：" + rootMessage(e) + "，请去云效确认是否已合并");
-            }
-            return failOnYunxiao(resp, audit, repoId, localId, e);
+            return handleMergeFailure(resp, audit, step, idemKey, repoId, localId, e);
         } finally {
             lock.unlock();
         }
+    }
+
+    /**
+     * 合并失败：按"失败发生在哪一步"决定撤不撤幂等、换什么卡。
+     *
+     * ⚠️ 安全边界（设计文档 7.5），别为了"体验统一"改掉：
+     * 只有"查详情"阶段且是"云效暂时联系不上"时，才允许走"不换卡、可重试"的统一出口——
+     * 那一刻连状态都没读到，可以确定什么都没发生。
+     * 下面所有分支（尤其是"确认合并结果"）都必须换卡：只要调用过写接口（合并、关闭），
+     * 结果就是未知的，留一张还能点的卡片给用户，他再点一次就是二次合并。
+     */
+    private P2CardActionTriggerResponse handleMergeFailure(P2CardActionTriggerResponse resp,
+                                                           AuditEntry audit, Step step, String idemKey,
+                                                           String repoId, String localId, YunxiaoException e)
+            throws Exception {
+        if (step == Step.LOADING_MR && e.isServiceUnavailable()) {
+            return respondServiceUnavailable(resp, audit, idemKey, step.label(), e);
+        }
+        // 用 step 变量把失败精确归到"哪一步"，比给每段套 try-catch 干净，
+        // 也不会出现"查详情失败却记成合并失败"这种把排查带偏的情况
+        audit.stepError(step.label(), rootMessage(e), e);
+        // 确认阶段失败时**不撤销**幂等登记：这时候很可能已经合上了，
+        // 让用户重试等于又合一次；保留登记，重试时会给出"当前状态"的准确结论
+        if (step != Step.CONFIRMING) {
+            idempotent.forget(idemKey);
+        }
+        if (step == Step.LOADING_MR) {
+            return fail(resp, audit, MrView.of(null), "失败", "查合并请求详情失败：" + rootMessage(e));
+        }
+        if (step == Step.CONFIRMING) {
+            return fail(resp, audit, MrView.of(null), "失败",
+                    "合并接口已返回成功，但确认状态时出错：" + rootMessage(e) + "，请去云效确认是否已合并");
+        }
+        return failOnYunxiao(resp, audit, repoId, localId, e);
     }
 
     /**
@@ -736,9 +807,11 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
             audit.step("令牌提醒", "一小时内已提醒过，本次跳过（避免刷屏）");
             return;
         }
-        String chatId = props.getChatId();
+        // 发到出问题的那张卡片所在的群，不往默认群塞：
+        // 令牌是全局的，但提醒只该打扰正在操作这个项目的人。
+        String chatId = chatRouter.chatIdFor(audit.getProject());
         if (!StringUtils.hasText(chatId)) {
-            audit.step("令牌提醒", "没配 feishu.chat-id，提醒发不出去");
+            audit.step("令牌提醒", "这个项目没有可用的目标群，提醒发不出去");
             return;
         }
         lastAuthAlertAt = now;
@@ -780,8 +853,10 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
      * 换成"群里的人"之后，加人减人自动生效，最迟一个缓存周期。
      *
      * 不提供"完全不校验"的开关：卡片可以被转发，放开等于任何拿到卡片的人都能合代码。
+     * 不过飞书在卡片转发后会把回传交互组件置为禁用态，转发卡片本身点不动，
+     * 所以这里按「卡片所在群」判断即可，不需要再额外比对群是不是配置过的。
      */
-    private boolean allowed(String openId) {
+    private boolean allowed(String openId, String chatId) {
         if (!StringUtils.hasText(openId)) {
             return false;
         }
@@ -789,14 +864,16 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
         if (props.getAllowedOpenIds() != null && props.getAllowedOpenIds().contains(openId)) {
             return true;
         }
-        // 通道二：是不是这个群的成员
+        // 通道二：是不是「卡片所在群」的成员。
+        // 多群之后必须按回调里的 chatId 判断：还按默认群的话，前端群里的人点自己卡片的按钮会被误拒。
+        // 放行规则没变，只是查名单的群从固定默认群换成这张卡片实际所在的群。
         if (!props.isAllowGroupMembers()) {
             return false;
         }
-        if (messageService.isGroupMember(openId)) {
+        if (messageService.isGroupMember(openId, chatId)) {
             return true;
         }
-        log.warn("既不在白名单、也不在审批群 openId={}", openId);
+        log.warn("既不在白名单、也不在卡片所在群 openId={} chatId={}", openId, chatId);
         return false;
     }
 

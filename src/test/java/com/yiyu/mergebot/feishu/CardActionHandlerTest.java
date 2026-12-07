@@ -19,6 +19,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -76,9 +77,10 @@ class CardActionHandlerTest {
         when(cardFactory.confirmCard(any(), any(), any(), any(), any(), any()))
                 .thenReturn("{}");
 
-        // 手工装配：幂等、锁都用真实对象，贴近线上行为
+        // 手工装配：幂等、锁、路由都用真实对象，贴近线上行为
         handler = new CardActionHandler(props, cardFactory, yunxiao, messageService,
-                new IdempotentStore(), new MrLocks(), auditLog);
+                new IdempotentStore(), new MrLocks(), auditLog,
+                new ChatRouter(props, new MentionResolver(props)));
     }
 
     @Test
@@ -131,10 +133,44 @@ class CardActionHandlerTest {
                 "应点明失败发生在查详情阶段：" + resp.getToast().getContent());
     }
 
+    @Test
+    @DisplayName("权限按项目路由的群校验，不按回调里的群：老群的人不能靠回调群混进来")
+    void permissionUsesRoutedChatNotCallbackChat() throws Exception {
+        // 规则把这个项目指向 oc_project；回调里带的是 oc_test（配置改过、或卡片留在老群）
+        FeishuProperties.MentionRule rule = new FeishuProperties.MentionRule();
+        rule.setPrefix("组名/");
+        rule.setChatId("oc_project");
+        props.setChatId("oc_default");
+        props.setMentionRules(Collections.singletonList(rule));
+        props.setAllowedOpenIds(Collections.emptyList());   // 只走群成员这条通道
+        props.setAllowGroupMembers(true);
+
+        when(yunxiao.getChangeRequest(eq(REPO_ID), eq(LOCAL_ID))).thenReturn(mergeableView());
+        when(messageService.isGroupMember(eq(OPEN_ID), eq("oc_project"))).thenReturn(false);
+        when(messageService.isGroupMember(eq(OPEN_ID), eq("oc_test"))).thenReturn(true);
+
+        P2CardActionTriggerResponse denied = handler.handle(cardEvent("merge", "oc_test"));
+
+        assertNull(denied.getCard(), "路由群不认这个人，就不能因为他恰好在回调群里放行");
+        assertNotNull(denied.getToast());
+        assertTrue(denied.getToast().getContent().contains("没有合并权限"),
+                "应明确拒绝：" + denied.getToast().getContent());
+
+        // 反过来：路由群认这个人时，即使回调群不一样也要放行
+        when(messageService.isGroupMember(eq(OPEN_ID), eq("oc_project"))).thenReturn(true);
+        P2CardActionTriggerResponse passed = handler.handle(cardEvent("merge", "oc_test"));
+        assertNotNull(passed.getCard(), "路由群认这个人就该放行，不该被回调群挡住");
+    }
+
     /** 构造「点确认合并」的回调事件（act=merge_ok）。 */
     private P2CardActionTrigger mergeOkEvent() {
+        return cardEvent("merge_ok", "oc_test");
+    }
+
+    /** 构造任意动作的卡片回调；chatId 是回调自带（卡片当时所在的群）。 */
+    private P2CardActionTrigger cardEvent(String act, String chatId) {
         Map<String, Object> value = new HashMap<String, Object>();
-        value.put("act", "merge_ok");
+        value.put("act", act);
         value.put("repo", REPO_ID);
         value.put("mr", LOCAL_ID);
         value.put("name", "组名/仓库名");
@@ -149,7 +185,7 @@ class CardActionHandlerTest {
 
         CallBackContext context = new CallBackContext();
         context.setOpenMessageId(MESSAGE_ID);
-        context.setOpenChatId("oc_test");
+        context.setOpenChatId(chatId);
 
         P2CardActionTriggerData data = new P2CardActionTriggerData();
         data.setOperator(operator);

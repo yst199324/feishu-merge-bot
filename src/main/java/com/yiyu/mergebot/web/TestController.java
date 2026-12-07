@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
+import com.yiyu.mergebot.feishu.ChatRouter;
 import com.yiyu.mergebot.feishu.FeishuMessageService;
 import com.yiyu.mergebot.poll.MergeRequestPoller;
 import com.yiyu.mergebot.yunxiao.CommitItem;
@@ -59,6 +60,7 @@ public class TestController {
     private final ObjectProvider<MergeRequestPoller> poller;
     private final com.yiyu.mergebot.support.WebhookDebugStore webhookDebug;
     private final com.yiyu.mergebot.check.SelfCheckService selfCheck;
+    private final ChatRouter chatRouter;
     private final ObjectMapper mapper = new ObjectMapper();
 
     public TestController(FeishuMessageService messageService,
@@ -67,7 +69,8 @@ public class TestController {
                           YunxiaoClient yunxiao,
                           ObjectProvider<MergeRequestPoller> poller,
                           com.yiyu.mergebot.support.WebhookDebugStore webhookDebug,
-                          com.yiyu.mergebot.check.SelfCheckService selfCheck) {
+                          com.yiyu.mergebot.check.SelfCheckService selfCheck,
+                          ChatRouter chatRouter) {
         this.messageService = messageService;
         this.feishuProps = feishuProps;
         this.cardFactory = cardFactory;
@@ -75,6 +78,7 @@ public class TestController {
         this.poller = poller;
         this.webhookDebug = webhookDebug;
         this.selfCheck = selfCheck;
+        this.chatRouter = chatRouter;
     }
 
     /**
@@ -451,8 +455,17 @@ public class TestController {
                     : null;
             String webUrl = real ? yunxiao.webUrlFor(name, mr, view) : "";
 
-            String card = cardFactory.approvalCard(name, repo, mr, view, commits, webUrl);
-            String messageId = messageService.sendCard(feishuProps.getChatId(), card);
+            // 和真实发卡同一套路由：演示卡也按 name（仓库完整路径）决定发到哪个群，
+            // 不然拿演示卡验证「前端群能不能收到」时会发现它跑去了默认群
+            String chatId = chatRouter.chatIdFor(name);
+            if (!StringUtils.hasText(chatId)) {
+                Map<String, Object> bad = new LinkedHashMap<>();
+                bad.put("ok", false);
+                bad.put("error", "仓库 " + name + " 没有可用的目标群：未命中任何规则，且没配 feishu.chat-id");
+                return bad;
+            }
+            String card = cardFactory.approvalCard(name, repo, mr, view, commits, webUrl, false, chatId);
+            String messageId = messageService.sendCard(chatId, card);
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("ok", true);
             result.put("realData", real);

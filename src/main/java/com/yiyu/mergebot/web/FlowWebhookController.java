@@ -4,6 +4,8 @@ import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.config.YunxiaoProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
 import com.yiyu.mergebot.feishu.FeishuMessageService;
+import com.yiyu.mergebot.feishu.ChatRouter;
+import com.yiyu.mergebot.feishu.MentionResolver;
 import com.yiyu.mergebot.support.IdempotentStore;
 import com.yiyu.mergebot.support.WebhookGuard;
 import com.yiyu.mergebot.yunxiao.CommitItem;
@@ -60,7 +62,9 @@ public class FlowWebhookController {
     private final FeishuMessageService messageService;
     private final WebhookGuard guard;
     private final IdempotentStore idempotent;
+    private final ChatRouter chatRouter;
 
+    /** 测试用：按同一份配置构造真实路由，避免用这个构造器写测试时路由永远是默认群 */
     public FlowWebhookController(YunxiaoProperties yunxiaoProps,
                                  FeishuProperties feishuProps,
                                  YunxiaoClient yunxiaoClient,
@@ -68,6 +72,19 @@ public class FlowWebhookController {
                                  FeishuMessageService messageService,
                                  WebhookGuard guard,
                                  IdempotentStore idempotent) {
+        this(yunxiaoProps, feishuProps, yunxiaoClient, cardFactory, messageService, guard,
+                idempotent, new ChatRouter(feishuProps, new MentionResolver(feishuProps)));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public FlowWebhookController(YunxiaoProperties yunxiaoProps,
+                                 FeishuProperties feishuProps,
+                                 YunxiaoClient yunxiaoClient,
+                                 CardFactory cardFactory,
+                                 FeishuMessageService messageService,
+                                 WebhookGuard guard,
+                                 IdempotentStore idempotent,
+                                 ChatRouter chatRouter) {
         this.yunxiaoProps = yunxiaoProps;
         this.feishuProps = feishuProps;
         this.yunxiaoClient = yunxiaoClient;
@@ -75,6 +92,7 @@ public class FlowWebhookController {
         this.messageService = messageService;
         this.guard = guard;
         this.idempotent = idempotent;
+        this.chatRouter = chatRouter;
     }
 
     @PostMapping("/webhook/flow")
@@ -156,9 +174,17 @@ public class FlowWebhookController {
             if (!StringUtils.hasText(repoPath)) {
                 repoPath = repoName;
             }
+            String chatId = chatRouter.chatIdFor(repoPath);
+            if (!StringUtils.hasText(chatId)) {
+                // 没配默认群、这个仓库也没命中任何规则群：撤掉名额，让下次 push 还能重试
+                idempotent.forget(key);
+                log.warn("仓库 {} 没有可用的目标群（未命中规则且没配默认群），跳过 repo={} mr={}",
+                        repoPath, repoId, localId);
+                return ResponseEntity.ok("skip: no target chat for " + repoPath);
+            }
             String card = cardFactory.approvalCard(repoPath, repoId, localId, mr, commits,
-                    yunxiaoClient.webUrlFor(repoPath, localId, mr));
-            messageId = messageService.sendCard(feishuProps.getChatId(), card);
+                    yunxiaoClient.webUrlFor(repoPath, localId, mr), false, chatId);
+            messageId = messageService.sendCard(chatId, card);
         } catch (RuntimeException e) {
             // 卡片没发出去就必须撤掉名额，否则流水线下一次 push（几秒后就可能发生）
             // 会被自己这一次的登记挡成"已通知过"，静默跳过——而外面回的是 200，

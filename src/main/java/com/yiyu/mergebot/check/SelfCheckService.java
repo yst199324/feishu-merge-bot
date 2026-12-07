@@ -3,6 +3,7 @@ package com.yiyu.mergebot.check;
 import com.lark.oapi.service.im.v1.model.ListChat;
 import com.lark.oapi.service.im.v1.model.ListChatResp;
 import com.yiyu.mergebot.config.FeishuProperties;
+import com.yiyu.mergebot.config.FeishuProperties.MentionRule;
 import com.yiyu.mergebot.config.PollProperties;
 import com.yiyu.mergebot.config.YunxiaoProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
@@ -26,10 +27,12 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -151,8 +154,16 @@ public class SelfCheckService {
 
     private List<Result> checkConfig() {
         List<Result> items = new ArrayList<>();
+        items.add(requiredConfigResult());
+        items.add(triggerModeResult());
+        items.add(pollConfigResult());
+        items.add(clickPermissionResult());
+        items.add(orgIdResult());
+        return items;
+    }
 
-        // 01 四个必填项。缺一项服务本来就起不来，但配置可能来自 jar 同级的另一份文件
+    /** 01 四个必填项。缺一项服务本来就起不来，但配置可能来自 jar 同级的另一份文件 */
+    private Result requiredConfigResult() {
         Map<String, String> required = new LinkedHashMap<>();
         required.put("云效令牌", yunxiaoProps.getToken());
         required.put("飞书 app-id", feishuProps.getAppId());
@@ -169,71 +180,76 @@ public class SelfCheckService {
             }
         }
         if (missing.isEmpty()) {
-            items.add(pass("必填配置项", detail.toString().trim()));
-        } else {
-            items.add(fail("必填配置项", detail.toString().trim()
-                            + "；缺：" + String.join("、", missing),
-                    "在 application.yml 里补齐上面标 ✗ 的项。服务器上改的是 jar 同级那份"
-                            + "（start.sh 用的就是它），改源码里的 application.yml 不生效。"
-                            + "注意模板里的「你的应用ID」这类中文占位值不算填过"));
+            return pass("必填配置项", detail.toString().trim());
         }
+        return fail("必填配置项", detail.toString().trim() + "；缺：" + String.join("、", missing),
+                "在 application.yml 里补齐上面标 ✗ 的项。服务器上改的是 jar 同级那份"
+                        + "（start.sh 用的就是它），改源码里的 application.yml 不生效。"
+                        + "注意模板里的「你的应用ID」这类中文占位值不算填过");
+    }
 
-        // 02 触发方式
+    /** 02 触发方式：Webhook 和轮询至少开一条，同时开要提醒会重复发卡 */
+    private Result triggerModeResult() {
         boolean webhookReady = filled(yunxiaoProps.getWebhookToken());
         boolean pollOn = pollProps.isEnabled();
         if (webhookReady && pollOn) {
-            items.add(warn("触发方式", "Webhook 和轮询同时开着。同一个合并请求会收到两张卡片 —— "
+            return warn("触发方式", "Webhook 和轮询同时开着。同一个合并请求会收到两张卡片 —— "
                             + "两条链路各有一套去重规则，互相不认",
                     "长期只留一条：有公网就关轮询（mergebot.poll.enabled: false），"
-                            + "没公网就清空 yunxiao.webhook-token"));
-        } else if (webhookReady) {
-            items.add(pass("触发方式", "云效 Webhook（需要公网能访问到本服务）"));
-        } else if (pollOn) {
-            items.add(pass("触发方式", "轮询（不用公网，延迟约 "
-                    + (pollProps.getIntervalMs() / 1000) + " 秒）"));
-        } else {
-            items.add(fail("触发方式", "一个都没开：服务在跑，但永远不会发卡片",
-                    "二选一：① 有公网 → 填 yunxiao.webhook-token，并把同一个值填进云效"
-                            + "代码库 → 设置 → WebHooks；② 没公网 → 把 mergebot.poll.enabled 改成 true"));
+                            + "没公网就清空 yunxiao.webhook-token");
         }
+        if (webhookReady) {
+            return pass("触发方式", "云效 Webhook（需要公网能访问到本服务）");
+        }
+        if (pollOn) {
+            return pass("触发方式", "轮询（不用公网，延迟约 "
+                    + (pollProps.getIntervalMs() / 1000) + " 秒）");
+        }
+        return fail("触发方式", "一个都没开：服务在跑，但永远不会发卡片",
+                "二选一：① 有公网 → 填 yunxiao.webhook-token，并把同一个值填进云效"
+                        + "代码库 → 设置 → WebHooks；② 没公网 → 把 mergebot.poll.enabled 改成 true");
+    }
 
-        // 03 轮询配置是否自相矛盾
-        if (!pollOn) {
-            items.add(skip("轮询配置", "轮询没开，走 Webhook，这项不用管"));
-        } else if (pollProps.getRepoIds() == null || pollProps.getRepoIds().isEmpty()) {
-            items.add(fail("轮询配置", "轮询开着，但 mergebot.poll.repo-ids 是空的，扫不到任何仓库",
+    /** 03 轮询配置是否自相矛盾 */
+    private Result pollConfigResult() {
+        if (!pollProps.isEnabled()) {
+            return skip("轮询配置", "轮询没开，走 Webhook，这项不用管");
+        }
+        if (pollProps.getRepoIds() == null || pollProps.getRepoIds().isEmpty()) {
+            return fail("轮询配置", "轮询开着，但 mergebot.poll.repo-ids 是空的，扫不到任何仓库",
                     "填仓库编号（不是仓库名）。拿法：打开云效任意合并请求，地址里 "
-                            + "/repositories/{这串数字}/changeRequests/ 中间那段"));
-        } else {
-            items.add(pass("轮询配置", "盯 " + pollProps.getRepoIds().size() + " 个仓库："
-                    + String.join(", ", pollProps.getRepoIds())));
+                            + "/repositories/{这串数字}/changeRequests/ 中间那段");
         }
+        return pass("轮询配置", "盯 " + pollProps.getRepoIds().size() + " 个仓库："
+                + String.join(", ", pollProps.getRepoIds()));
+    }
 
-        // 04 谁能点按钮
+    /** 04 谁能点按钮：白名单和群成员两条通道至少留一条 */
+    private Result clickPermissionResult() {
         int whitelist = feishuProps.getAllowedOpenIds() == null ? 0 : feishuProps.getAllowedOpenIds().size();
         if (whitelist > 0 && !feishuProps.isAllowGroupMembers()) {
-            items.add(pass("谁能点按钮", "只认白名单里的 " + whitelist + " 个人"));
-        } else if (whitelist > 0) {
-            items.add(pass("谁能点按钮", "白名单 " + whitelist + " 人 + 审批群所有人"));
-        } else if (feishuProps.isAllowGroupMembers()) {
-            items.add(pass("谁能点按钮", "审批群里所有人都能点（推荐，加减人自动生效）"));
-        } else {
-            items.add(fail("谁能点按钮", "白名单为空，且 allow-group-members 被关掉了 —— "
-                            + "任何人点按钮都会提示「没有合并权限」",
-                    "两种改法选一个：① feishu.allow-group-members 改成 true（推荐）；"
-                            + "② 把要放行的人写进 feishu.allowed-open-ids（ou_ 开头）"));
+            return pass("谁能点按钮", "只认白名单里的 " + whitelist + " 个人");
         }
+        if (whitelist > 0) {
+            return pass("谁能点按钮", "白名单 " + whitelist + " 人 + 审批群所有人");
+        }
+        if (feishuProps.isAllowGroupMembers()) {
+            return pass("谁能点按钮", "审批群里所有人都能点（推荐，加减人自动生效）");
+        }
+        return fail("谁能点按钮", "白名单为空，且 allow-group-members 被关掉了 —— "
+                        + "任何人点按钮都会提示「没有合并权限」",
+                "两种改法选一个：① feishu.allow-group-members 改成 true（推荐）；"
+                        + "② 把要放行的人写进 feishu.allowed-open-ids（ou_ 开头）");
+    }
 
-        // 05 组织 ID
+    /** 05 组织 ID */
+    private Result orgIdResult() {
         if (filled(yunxiaoProps.getOrgId())) {
-            items.add(pass("云效组织 ID", yunxiaoProps.getOrgId()));
-        } else {
-            items.add(warn("云效组织 ID", "没填，接口会走 Region 版路径",
-                    "如果你用的是 codeup.aliyun.com 的组织，必须填。从云效地址栏第一段拿，"
-                            + "形如 1234567890abcdef12345678 这样一串十六进制"));
+            return pass("云效组织 ID", yunxiaoProps.getOrgId());
         }
-
-        return items;
+        return warn("云效组织 ID", "没填，接口会走 Region 版路径",
+                "如果你用的是 codeup.aliyun.com 的组织，必须填。从云效地址栏第一段拿，"
+                        + "形如 1234567890abcdef12345678 这样一串十六进制");
     }
 
     /**
@@ -425,17 +441,81 @@ public class SelfCheckService {
 
     // ================================================================ 三、飞书
 
-    /** 编排四段：凭证 → 群与成员 → 长连接 → 发消息。具体判断在各段自己的方法里 */
+    /**
+     * 编排四段：凭证 → 每个群的访问与成员 → 长连接 → 发消息。
+     *
+     * 群不再只查默认群：配置里出现的每个 chat-id 都要单独验证。
+     * 多群之后最容易出的问题就是「默认群好好的，前端群 ID 抄错或机器人没拉进去」，
+     * 只查默认群的话自检会全绿，问题要等真发卡时才暴露。
+     */
     private List<Result> checkFeishu(boolean sendCard) {
         List<Result> items = new ArrayList<>();
-        String chatId = feishuProps.getChatId();
+        List<ChatTarget> targets = configuredChatTargets();
 
-        boolean credentialOk = checkCredential(items, chatId);
-        boolean chatOk = checkChatAndMembers(items, chatId, credentialOk);
+        boolean credentialOk = checkCredential(items, targets);
+
+        Map<String, Boolean> chatOkById = new LinkedHashMap<>();
+        for (ChatTarget target : targets) {
+            chatOkById.put(target.chatId, checkChatAndMembers(items, target, credentialOk));
+        }
+        if (targets.isEmpty()) {
+            addGroupSkips(items, "没配任何群：feishu.chat-id 和 mention-rules 的 chat-id 都是空的");
+        }
+
         checkWs(items);
-        checkSendCard(items, chatId, chatOk, sendCard);
+        checkSendCard(items, targets, chatOkById, sendCard);
 
         return items;
+    }
+
+    /**
+     * 配置里出现过的所有群，按「默认群优先、规则按配置顺序」去重。
+     *
+     * 同一个 chat-id 可能被多条规则引用，只查一次；标签里把来源都列出来，
+     * 出问题时能直接看出是哪条规则写错了。
+     */
+    private List<ChatTarget> configuredChatTargets() {
+        Map<String, List<String>> sources = new LinkedHashMap<>();
+        if (filled(feishuProps.getChatId())) {
+            sources.computeIfAbsent(feishuProps.getChatId().trim(), k -> new ArrayList<>()).add("默认群");
+        }
+        if (feishuProps.getMentionRules() != null) {
+            for (MentionRule rule : feishuProps.getMentionRules()) {
+                if (rule == null || !filled(rule.getChatId())) {
+                    continue;
+                }
+                String prefix = filled(rule.getPrefix()) ? rule.getPrefix().trim() : "未写前缀";
+                sources.computeIfAbsent(rule.getChatId().trim(), k -> new ArrayList<>()).add(prefix);
+            }
+        }
+
+        List<ChatTarget> targets = new ArrayList<>();
+        for (Map.Entry<String, List<String>> e : sources.entrySet()) {
+            targets.add(new ChatTarget(e.getKey(), String.join("、", e.getValue())));
+        }
+        // 只有一个群时不加后缀，报告和以前完全一样
+        boolean showLabel = targets.size() > 1;
+        for (ChatTarget target : targets) {
+            target.showLabel = showLabel;
+        }
+        return targets;
+    }
+
+    /** 自检里的一个待查群：chat_id + 它在配置里的来源，用来在报告标题里区分 */
+    private static class ChatTarget {
+        final String chatId;
+        final String label;
+        boolean showLabel;
+
+        ChatTarget(String chatId, String label) {
+            this.chatId = chatId;
+            this.label = label;
+        }
+
+        /** 多群时给标题加「 · 来源」，单群时保持原标题 */
+        String title(String base) {
+            return showLabel ? base + " · " + label : base;
+        }
     }
 
     /**
@@ -444,7 +524,7 @@ public class SelfCheckService {
      * @param chatId 配置的审批群，用来在群列表里确认它到底在不在
      * @return 凭证与列群是否都通过；后面的群检查全部依赖它
      */
-    private boolean checkCredential(List<Result> items, String chatId) {
+    private boolean checkCredential(List<Result> items, List<ChatTarget> targets) {
         try {
             ListChatResp resp = messageService.listChats();
             if (resp == null || resp.getData() == null) {
@@ -457,22 +537,37 @@ public class SelfCheckService {
             }
             ListChat[] chats = resp.getData().getItems();
             int n = chats == null ? 0 : chats.length;
-            boolean found = false;
+            Set<String> present = new HashSet<>();
             if (chats != null) {
                 for (ListChat c : chats) {
-                    if (c != null && chatId != null && chatId.equals(c.getChatId())) {
-                        found = true;
-                        break;
+                    if (c != null && filled(c.getChatId())) {
+                        present.add(c.getChatId());
                     }
                 }
             }
-            items.add(pass("应用凭证、能列群", "机器人所在群 " + n + " 个"
-                    + (n == 0 ? "" : found ? "，其中有配置的审批群" : "，但列表里没有配置的审批群")));
+            List<String> missing = new ArrayList<>();
+            for (ChatTarget target : targets) {
+                if (!present.contains(target.chatId)) {
+                    missing.add(target.label);
+                }
+            }
+            items.add(pass("应用凭证、能列群", chatsDetail(n, targets, missing)));
             return true;
         } catch (Exception e) {
             items.add(feishuCredentialFailure(e.getMessage()));
             return false;
         }
+    }
+
+    /** 列群这一步的结论文案：重点说清「配置的群有几个不在这份列表里」 */
+    private String chatsDetail(int chatCount, List<ChatTarget> targets, List<String> missing) {
+        if (targets.isEmpty()) {
+            return "机器人所在群 " + chatCount + " 个，但一个配置群都没填";
+        }
+        if (missing.isEmpty()) {
+            return "机器人所在群 " + chatCount + " 个，配置的 " + targets.size() + " 个群都在";
+        }
+        return "机器人所在群 " + chatCount + " 个，列表里没有：" + String.join("；", missing);
     }
 
     /**
@@ -483,19 +578,15 @@ public class SelfCheckService {
      *
      * @return 群是否可访问
      */
-    private boolean checkChatAndMembers(List<Result> items, String chatId, boolean credentialOk) {
-        if (!filled(chatId)) {
-            addGroupSkips(items, "chat-id 没填");
-            return false;
-        }
+    private boolean checkChatAndMembers(List<Result> items, ChatTarget target, boolean credentialOk) {
         if (!credentialOk) {
             addGroupSkips(items, "上一步凭证没通过，跳过");
             return false;
         }
 
-        ChatProbe probe = messageService.chatProfile(chatId);
-        items.add(chatAccessResult(probe));
-        addMembersAndContact(items, probe);
+        ChatProbe probe = messageService.chatProfile(target.chatId);
+        items.add(chatAccessResult(target, probe));
+        addMembersAndContact(items, target, probe);
         return probe.isChatOk();
     }
 
@@ -506,57 +597,60 @@ public class SelfCheckService {
         items.add(skip("能换出人名", why));
     }
 
-    private Result chatAccessResult(ChatProbe probe) {
+    private Result chatAccessResult(ChatTarget target, ChatProbe probe) {
+        String title = target.title("审批群可访问");
         if (probe.isChatOk()) {
             // 群名不是关键信息，飞书没返回时给个占位，别输出「群「null」」
             String name = StringUtils.hasText(probe.getChatName()) ? probe.getChatName() : "（群名未返回）";
-            return pass("审批群可访问", "群「" + name + "」可访问，机器人在群里");
+            return pass(title, "群「" + name + "」可访问，机器人在群里");
         }
         if (probe.getChatErrorCode() == FEISHU_NOT_IN_CHAT) {
-            return fail("审批群可访问", "230002：机器人不在这个群里",
+            return fail(title, "230002：机器人不在这个群里",
                     "打开那个群 → 右上角设置 → 群机器人 → 添加机器人 → 选你这个应用。"
                             + "加完立即生效，不用重启");
         }
         if (probe.getChatErrorCode() == FEISHU_NO_PERMISSION) {
-            return fail("审批群可访问", "99991672：缺「获取群组信息」权限",
+            return fail(title, "99991672：缺「获取群组信息」权限",
                     permissionFix("获取群组信息", "im:chat:readonly"));
         }
         if (probe.getChatErrorCode() > 0) {
-            return fail("审批群可访问",
+            return fail(title,
                     "code=" + probe.getChatErrorCode() + " msg=" + probe.getChatErrorMsg(),
                     "chat-id 写错的可能性最大。拿正确值：/test/chats 看机器人所在的群列表");
         }
-        return fail("审批群可访问", probe.getChatErrorMsg(),
+        return fail(title, probe.getChatErrorMsg(),
                 "先确认服务器能不能访问 open.feishu.cn");
     }
 
-    private void addMembersAndContact(List<Result> items, ChatProbe probe) {
+    private void addMembersAndContact(List<Result> items, ChatTarget target, ChatProbe probe) {
+        String membersTitle = target.title("能查群成员");
+        String contactTitle = target.title("能换出人名");
         if (!probe.isChatOk()) {
-            items.add(skip("能查群成员", "上一项没通过，跳过"));
-            items.add(skip("能换出人名", "上一项没通过，跳过"));
+            items.add(skip(membersTitle, "上一项没通过，跳过"));
+            items.add(skip(contactTitle, "上一项没通过，跳过"));
             return;
         }
         if (!probe.isMembersOk()) {
-            items.add(membersFailure(probe));
-            items.add(skip("能换出人名", "上一项没通过，跳过"));
+            items.add(membersFailure(membersTitle, probe));
+            items.add(skip(contactTitle, "上一项没通过，跳过"));
             return;
         }
-        items.add(pass("能查群成员", "群成员 "
+        items.add(pass(membersTitle, "群成员 "
                 + (probe.getMemberTotal() == null ? "?" : probe.getMemberTotal()) + " 人"));
         if (probe.getSampleOpenId() == null) {
-            items.add(skip("能换出人名", "群里没取到真人成员（可能只有机器人），没法试。"
+            items.add(skip(contactTitle, "群里没取到真人成员（可能只有机器人），没法试。"
                     + "往群里拉一个人再跑一次"));
         } else {
-            items.add(checkContact(probe.getSampleOpenId()));
+            items.add(checkContact(contactTitle, probe.getSampleOpenId()));
         }
     }
 
-    private Result membersFailure(ChatProbe probe) {
+    private Result membersFailure(String title, ChatProbe probe) {
         if (probe.getMembersErrorCode() == FEISHU_NO_PERMISSION) {
-            return fail("能查群成员", "99991672：缺「查看群成员」权限",
+            return fail(title, "99991672：缺「查看群成员」权限",
                     permissionFix("查看群成员", "im:chat.members:read"));
         }
-        return fail("能查群成员",
+        return fail(title,
                 "code=" + probe.getMembersErrorCode() + " msg=" + probe.getMembersErrorMsg(),
                 "多半还是权限问题，按上面的路径开「查看群成员」");
     }
@@ -573,28 +667,37 @@ public class SelfCheckService {
         }
     }
 
-    /** 06 发消息权限：唯一的验证方式是真发一条 */
-    private void checkSendCard(List<Result> items, String chatId, boolean chatOk, boolean sendCard) {
+    /** 06 发消息权限：唯一的验证方式是真发一条。只发第一个群，避免多群时刷屏 */
+    private void checkSendCard(List<Result> items, List<ChatTarget> targets,
+                               Map<String, Boolean> chatOkById, boolean sendCard) {
         if (!sendCard) {
             items.add(skip("能发消息", "本次没发卡片（地址栏加 ?card=true 才发）"));
-        } else if (!chatOk) {
+            return;
+        }
+        if (targets.isEmpty()) {
+            items.add(skip("能发消息", "没配任何群，没地方发"));
+            return;
+        }
+        ChatTarget target = targets.get(0);
+        if (!Boolean.TRUE.equals(chatOkById.get(target.chatId))) {
             items.add(skip("能发消息", "群都访问不到，先修上面那项"));
-        } else {
-            try {
-                String messageId = messageService.sendCard(chatId, selfCheckCard());
-                items.add(pass("能发消息", "已发一张到群里，去群里看一眼。messageId=" + messageId));
-            } catch (Exception e) {
-                String msg = e.getMessage() == null ? "" : e.getMessage();
-                if (msg.contains(String.valueOf(FEISHU_NOT_IN_CHAT))) {
-                    items.add(fail("能发消息", "230002：机器人不在群里",
-                            "群设置 → 群机器人 → 添加机器人"));
-                } else if (msg.contains(String.valueOf(FEISHU_NO_PERMISSION))) {
-                    items.add(fail("能发消息", "99991672：缺发消息权限",
-                            permissionFix("以机器人身份发消息", "im:message:send_as_bot")));
-                } else {
-                    items.add(fail("能发消息", msg,
-                            "权限刚加的话，必须去「版本管理与发布」创建版本并发布，不发版等于没加"));
-                }
+            return;
+        }
+        try {
+            String messageId = messageService.sendCard(target.chatId, selfCheckCard());
+            items.add(pass("能发消息",
+                    "已发一张到「" + target.label + "」，去群里看一眼。messageId=" + messageId));
+        } catch (Exception e) {
+            String msg = e.getMessage() == null ? "" : e.getMessage();
+            if (msg.contains(String.valueOf(FEISHU_NOT_IN_CHAT))) {
+                items.add(fail("能发消息", "230002：机器人不在群里",
+                        "群设置 → 群机器人 → 添加机器人"));
+            } else if (msg.contains(String.valueOf(FEISHU_NO_PERMISSION))) {
+                items.add(fail("能发消息", "99991672：缺发消息权限",
+                        permissionFix("以机器人身份发消息", "im:message:send_as_bot")));
+            } else {
+                items.add(fail("能发消息", msg,
+                        "权限刚加的话，必须去「版本管理与发布」创建版本并发布，不发版等于没加"));
             }
         }
     }
@@ -617,24 +720,24 @@ public class SelfCheckService {
                 "先确认服务器能访问 open.feishu.cn，再看 app-id / app-secret 是否填错");
     }
 
-    private Result checkContact(String openId) {
+    private Result checkContact(String title, String openId) {
         try {
             Map<String, Object> r = messageService.diagnoseUserName(openId);
             if (Boolean.TRUE.equals(r.get("success"))) {
                 Object name = r.get("name");
-                return pass("能换出人名", "卡片上的操作人会显示真名（示例：" + name + "）");
+                return pass(title, "卡片上的操作人会显示真名（示例：" + name + "）");
             }
             Object code = r.get("code");
             if (code != null && String.valueOf(code).contains(String.valueOf(FEISHU_NO_PERMISSION))) {
-                return warn("能换出人名", "99991672：缺通讯录权限，卡片上操作人会显示"
+                return warn(title, "99991672：缺通讯录权限，卡片上操作人会显示"
                                 + "「未知用户（末 6 位）」。不影响合并，只是看不出是谁点的",
                         permissionFix("获取通讯录基本信息", "contact:contact.base:readonly"));
             }
-            return warn("能换出人名", "code=" + code + " msg=" + r.get("msg"),
+            return warn(title, "code=" + code + " msg=" + r.get("msg"),
                     "见返回里的 hint。常见是这个人不在应用可用范围，"
                             + "去开发者后台 → 版本管理与发布 → 可用范围 里把他加上");
         } catch (Exception e) {
-            return warn("能换出人名", e.getMessage(), "看网络能否访问 open.feishu.cn");
+            return warn(title, e.getMessage(), "看网络能否访问 open.feishu.cn");
         }
     }
 

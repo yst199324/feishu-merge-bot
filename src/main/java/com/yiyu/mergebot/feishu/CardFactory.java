@@ -33,14 +33,9 @@ public class CardFactory {
 
     private final MentionResolver mentionResolver;
 
-    /**
-     * 给单元测试用的构造器：没有配置规则时不 @ 任何人。
-     * 测试只关心卡片骨架和文案，不应该因为默认开了「未命中 @所有人」就平白多出一行。
-     */
+    /** 给单元测试用的构造器：没有配置规则时就是一张不带 @ 的普通卡片。 */
     public CardFactory() {
-        FeishuProperties defaults = new FeishuProperties();
-        defaults.setMentionFallbackAll(false);
-        this.mentionResolver = new MentionResolver(defaults);
+        this.mentionResolver = new MentionResolver(new FeishuProperties());
     }
 
     @Autowired
@@ -70,13 +65,22 @@ public class CardFactory {
      */
     public String approvalCard(String repoName, String repoId, String localId, MrView mr,
                                List<CommitItem> commits, String webUrl, boolean latestOnly) {
+        return approvalCard(repoName, repoId, localId, mr, commits, webUrl, latestOnly, null);
+    }
+
+    /**
+     * @param chatId 卡片将发到的群。@ 配置里写的是显示名时，要按这个群的成员名单换成 open_id；
+     *               传 null 才回落到默认审批群（自检、演示卡用）。
+     */
+    public String approvalCard(String repoName, String repoId, String localId, MrView mr,
+                               List<CommitItem> commits, String webUrl, boolean latestOnly, String chatId) {
         // 最近一条提交。Webhook 入口传进来的就是报文里的 last_commit（只有一条），**不额外调云效接口**；
         // 把这一行塞进按钮值，结果卡替换原卡片时才能原样保留。
         List<CommitItem> list = commits == null ? new ArrayList<>() : commits;
         String commitBlock = list.isEmpty() ? ""
                 : commitsBlock(list, mr == null ? 0 : mr.getAhead(), latestOnly);
         return approvalCardBody(repoName, repoId, localId, mr,
-                commitBlock, latestCommitLine(list), webUrl);
+                commitBlock, latestCommitLine(list), webUrl, chatId);
     }
 
     /**
@@ -91,19 +95,24 @@ public class CardFactory {
         String line = commitLine == null ? "" : commitLine;
         String block = line.isEmpty() ? ""
                 : "<font color='grey'>最近提交</font>\n" + esc(line);
-        return approvalCardBody(repoName, repoId, localId, mr, block, line, webUrl);
+        return approvalCardBody(repoName, repoId, localId, mr, block, line, webUrl, null);
     }
 
     /** 两种来源共用同一套卡片骨架，避免各写一份导致"恢复后的卡片和原卡片不一样" */
     private String approvalCardBody(String repoName, String repoId, String localId, MrView mr,
-                                    String commitBlock, String commitLine, String webUrl) {
+                                    String commitBlock, String commitLine, String webUrl, String chatId) {
         List<Object> elements = new ArrayList<>();
         elements.add(markdown(summary(repoName, repoId, localId, mr)));
 
         // @ 负责人。标签由 MentionResolver 生成，这里**刻意不经过 esc()**：
         // 卡片里的 at 标签是 <at id="ou_xxx"></at>，转义后飞书只会当成一串普通文字。
         // 只加在待审批卡上：结果卡是同一条消息的原地更新，再 @ 一次属于重复打扰。
-        String mentions = mentionResolver.atTags(repoName);
+        //
+        // chatId 为空时按项目路径路由，不能回落默认群：
+        // 「点取消 / 重复点击」恢复待审批卡走的就是这条路，它必须和初次发卡用同一个群，
+        // 否则配在前端群的人换不到 open_id，恢复出来的卡片会少掉那行 @。
+        String targetChatId = blank(chatId, mentionResolver.chatIdFor(repoName));
+        String mentions = mentionResolver.atTags(repoName, targetChatId);
         if (!mentions.isEmpty()) {
             elements.add(markdown(mentions));
         }

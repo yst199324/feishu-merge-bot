@@ -1,10 +1,12 @@
 package com.yiyu.mergebot.feishu;
 
 import com.yiyu.mergebot.config.FeishuProperties;
+import com.yiyu.mergebot.config.FeishuProperties.MentionRule;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -12,11 +14,11 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * 根据仓库完整路径算出这张卡片要 @ 谁。
+ * 根据仓库完整路径算出这张卡片要 @ 谁、发到哪个群。
  *
- * 只负责生成飞书卡片的 at 标签，不碰权限校验、不碰云效调用：
- * 前缀没配上就按配置 @所有人，配上就 @ 规则里的人。多个规则同时命中时取并集并去重，
- * 所以「一个人配在多个前缀里」不会让同一个人被 @ 两次。
+ * 只负责卡片展示和投递目标的推导，不碰权限校验、不碰云效调用：
+ * 前缀没配上、或配上但没配人，就只发一张不带 @ 的普通卡片；配上就 @ 规则里的人。
+ * 多个规则同时命中时取并集并去重，所以「一个人配在多个前缀里」不会让同一个人被 @ 两次。
  */
 @Slf4j
 @Component
@@ -37,41 +39,78 @@ public class MentionResolver {
     }
 
     /**
+     * 这张卡片发到哪个群。
+     *
+     * 取「第一条命中且配了 chat-id 的规则」，没有就回落到默认审批群。
+     * 顺序即优先级：把更具体的规则写在前面，避免被宽前缀抢先。
+     */
+    public String chatIdFor(String repoPath) {
+        for (MentionRule rule : matchedRules(repoPath)) {
+            String chatId = trim(rule.getChatId());
+            if (!chatId.isEmpty()) {
+                return chatId;
+            }
+        }
+        return props.getChatId();
+    }
+
+    /**
+     * 按路径前缀命中的全部规则，顺序与配置一致。
+     *
+     * 抽出来给群路由和 @ 人共用，保证「决定发哪个群」和「决定 @ 谁」用的是同一套匹配口径。
+     */
+    public List<MentionRule> matchedRules(String repoPath) {
+        List<MentionRule> matched = new ArrayList<>();
+        List<MentionRule> rules = props.getMentionRules();
+        if (rules == null) {
+            return matched;
+        }
+        String path = trim(repoPath);
+        for (MentionRule rule : rules) {
+            if (rule == null) {
+                continue;
+            }
+            String prefix = normalizePrefix(rule.getPrefix());
+            if (!prefix.isEmpty() && matched(path, prefix)) {
+                matched.add(rule);
+            }
+        }
+        return matched;
+    }
+
+    /**
      * @param repoPath 仓库完整路径，形如 1998java/user_center
      * @return 卡片富文本可以直接用的 at 标签串；不需要 @ 人时返回空串
+     *
+     * 不传群时按**项目路由结果**解析显示名，不回落到默认群：
+     * 能算出项目就应该用项目对应的群，否则配在前端群的人会换不到 open_id、@ 直接消失。
      */
     public String atTags(String repoPath) {
-        List<FeishuProperties.MentionRule> rules = props.getMentionRules();
-        Set<String> ids = new LinkedHashSet<>();
-        boolean matched = false;
+        return atTags(repoPath, chatIdFor(repoPath));
+    }
 
-        if (rules != null) {
-            String path = trim(repoPath);
-            for (FeishuProperties.MentionRule rule : rules) {
-                if (rule == null) {
-                    continue;
-                }
-                String prefix = normalizePrefix(rule.getPrefix());
-                if (prefix.isEmpty() || !matched(path, prefix)) {
-                    continue;
-                }
-                matched = true;
-                List<String> people = rule.getPeople();
-                if (people == null) {
-                    continue;
-                }
-                for (String person : people) {
-                    ids.addAll(resolveIds(person));
-                }
+    /**
+     * @param chatId 卡片将发到的群。传了就用这个群的成员名单解析配置里的显示名，
+     *               不传才用默认审批群（自检、演示卡走这条）。
+     */
+    public String atTags(String repoPath, String chatId) {
+        List<MentionRule> matched = matchedRules(repoPath);
+        Set<String> ids = new LinkedHashSet<>();
+        for (MentionRule rule : matched) {
+            List<String> people = rule.getPeople();
+            if (people == null) {
+                continue;
+            }
+            for (String person : people) {
+                ids.addAll(resolveIds(person, chatId));
             }
         }
 
-        if (!matched) {
-            if (props.isMentionFallbackAll()) {
-                log.debug("仓库 {} 未命中任何 @ 规则，本次 @所有人", repoPath);
-                return "<at id=all></at>";
-            }
-            return "";
+        // 没命中任何规则、或命中的规则里没配人（含名字解析不到），一律返回空串，
+        // 卡片照常发，只是不 @ 任何人。不再自动 @所有人：
+        // 群里限制「仅管理员可 @所有人」时那种卡片会直接发不出去，而且会误扰全体成员。
+        if (ids.isEmpty()) {
+            log.debug("仓库 {} 没有可 @ 的人，本次发普通卡片", repoPath);
         }
         return join(ids);
     }
@@ -85,7 +124,7 @@ public class MentionResolver {
      *
      * 群里同名的人返回多个 id，全部 @——不替用户猜该 @ 哪一个。
      */
-    private List<String> resolveIds(String person) {
+    private List<String> resolveIds(String person, String chatId) {
         String value = trim(person);
         if (value.isEmpty()) {
             return Collections.emptyList();
@@ -96,7 +135,7 @@ public class MentionResolver {
         if (messageService == null) {
             return Collections.emptyList();
         }
-        List<String> found = messageService.openIdsByName(value);
+        List<String> found = messageService.openIdsByName(value, chatId);
         if (found == null || found.isEmpty()) {
             log.warn("规则里写的成员名「{}」在群里找不到对应的 open_id，本次跳过 @", value);
             return Collections.emptyList();

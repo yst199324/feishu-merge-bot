@@ -4,6 +4,7 @@ import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.config.PollProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
 import com.yiyu.mergebot.feishu.FeishuMessageService;
+import com.yiyu.mergebot.feishu.ChatRouter;
 import com.yiyu.mergebot.yunxiao.CommitItem;
 import com.yiyu.mergebot.yunxiao.MrItem;
 import com.yiyu.mergebot.yunxiao.MrView;
@@ -48,17 +49,20 @@ public class MergeRequestPoller {
     private final CardFactory cards;
     private final PollProperties poll;
     private final FeishuProperties feishuProps;
+    private final ChatRouter chatRouter;
 
     /** key = 仓库ID:合并请求编号，value = 上次发卡片时的内容指纹 */
     private final Map<String, String> lastSent = new ConcurrentHashMap<>();
 
     public MergeRequestPoller(YunxiaoClient yunxiao, FeishuMessageService feishu,
-                              CardFactory cards, PollProperties poll, FeishuProperties feishuProps) {
+                              CardFactory cards, PollProperties poll, FeishuProperties feishuProps,
+                              ChatRouter chatRouter) {
         this.yunxiao = yunxiao;
         this.feishu = feishu;
         this.cards = cards;
         this.poll = poll;
         this.feishuProps = feishuProps;
+        this.chatRouter = chatRouter;
     }
 
     @Scheduled(initialDelay = 15_000, fixedDelayString = "${mergebot.poll.interval-ms:60000}")
@@ -67,8 +71,8 @@ public class MergeRequestPoller {
             log.warn("轮询已开启，但 mergebot.poll.repo-ids 是空的，什么都不会做。请填仓库 ID（URL 里那串数字）");
             return;
         }
-        if (!StringUtils.hasText(feishuProps.getChatId())) {
-            log.warn("轮询已开启，但 feishu.chat-id 是空的，卡片没地方发");
+        if (!feishuProps.hasAnyChatTarget()) {
+            log.warn("轮询已开启，但 feishu.chat-id 和所有 mention-rules.chat-id 都是空的，卡片没地方发");
             return;
         }
 
@@ -100,11 +104,12 @@ public class MergeRequestPoller {
     }
 
     private void scanRepo(String repoId, Set<String> seen) {
-        String repoName = poll.getRepoNames().get(repoId);
+        // @ 人规则和群路由匹配的都是「1998java/xxx」这种完整路径。
+        // 配置里写的可能是短名（store-web-new），所以优先用云效返回的完整路径（有缓存），
+        // 查不到再退回配置名，否则前缀永远匹配不上、卡片会发错群。
+        String repoName = yunxiao.getRepositoryName(repoId);
         if (!StringUtils.hasText(repoName)) {
-            // @ 人规则匹配的是「1998java/xxx」这种完整路径；只拿数字 repoId 永远匹配不上，
-            // 会一律落进 @所有人。配置里没写名字时向云效补查一次（结果有缓存）。
-            repoName = yunxiao.getRepositoryName(repoId);
+            repoName = poll.getRepoNames().get(repoId);
         }
         if (!StringUtils.hasText(repoName)) {
             repoName = repoId;
@@ -140,13 +145,19 @@ public class MergeRequestPoller {
             try {
                 List<CommitItem> commits = yunxiao.commitsFor(repoId,
                         full.getSourceBranch(), full.getTargetBranch());
+                String chatId = chatRouter.chatIdFor(repoName);
+                if (!StringUtils.hasText(chatId)) {
+                    // 没配默认群、这个仓库也没命中任何规则群：发不出去，跳过本仓库，别让 sendCard 空转报错
+                    log.warn("仓库 {} 没有可用的目标群（未命中规则且没配默认群），本轮跳过", repoName);
+                    continue;
+                }
                 String card = cards.approvalCard(repoName, repoId, item.getLocalId(), full, commits,
-                        yunxiao.webUrlFor(repoName, item.getLocalId(), full));
-                String messageId = feishu.sendCard(feishuProps.getChatId(), card);
+                        yunxiao.webUrlFor(repoName, item.getLocalId(), full), false, chatId);
+                String messageId = feishu.sendCard(chatId, card);
                 lastSent.put(key, fingerprint);
-                log.info("已推送合并请求卡片 repo={} mr={} 分支 {} -> {} messageId={}",
+                log.info("已推送合并请求卡片 repo={} mr={} 分支 {} -> {} 群={} messageId={}",
                         repoName, item.getLocalId(), full.getSourceBranch(),
-                        full.getTargetBranch(), messageId);
+                        full.getTargetBranch(), chatId, messageId);
             } catch (Exception e) {
                 // 发失败不写指纹，下一轮自动重试
                 log.error("推送卡片失败 repo={} mr={}：{}", repoName, item.getLocalId(), e.getMessage());

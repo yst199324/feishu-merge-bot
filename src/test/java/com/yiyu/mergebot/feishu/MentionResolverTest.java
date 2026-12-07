@@ -9,15 +9,15 @@ import java.util.Arrays;
 import java.util.Collections;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 按项目路径前缀决定卡片 @ 谁。
+ * 按项目路径前缀决定卡片 @ 谁、发到哪个群。
  *
- * 这组测试钉住两件容易改坏的事：
+ * 这组测试钉住几件容易改坏的事：
  *  1. 是「完整路径前缀」匹配，不是字符串包含——1998java 不能误伤 1998java-old；
- *  2. 多规则命中取并集且同一个人只 @ 一次，否则一个人会在群里收到两条提醒。
+ *  2. 多规则命中取并集且同一个人只 @ 一次，否则一个人会在群里收到两条提醒；
+ *  3. 没命中、或命中但没配人时必须是普通卡片，不能自作主张 @所有人。
  */
 class MentionResolverTest {
 
@@ -25,7 +25,6 @@ class MentionResolverTest {
         FeishuProperties props = new FeishuProperties();
         addRule(props, "1998-web/", "ou_web_lead", "ou_shared");
         addRule(props, "1998java/", "ou_java_lead", " ou_shared ");
-        props.setMentionFallbackAll(true);
         return props;
     }
 
@@ -60,7 +59,7 @@ class MentionResolverTest {
     void doesNotMatchSimilarPrefix() {
         String tags = new MentionResolver(props()).atTags("1998java-old/user_center");
 
-        assertEquals("<at id=all></at>", tags, "没命中就应该走 @所有人，不能拿 1998java 的规则硬套");
+        assertEquals("", tags, "没命中就发普通卡片，不能 @所有人，也不能拿 1998java 的规则硬套");
     }
 
     @Test
@@ -78,33 +77,39 @@ class MentionResolverTest {
     }
 
     @Test
-    @DisplayName("未命中且打开开关时 @所有人；关掉开关则什么都不 @")
-    void fallbackAll() {
-        assertTrue(new MentionResolver(props()).atTags("other-group/demo").contains("<at id=all></at>"));
-
-        FeishuProperties noFallback = props();
-        noFallback.setMentionFallbackAll(false);
-        assertEquals("", new MentionResolver(noFallback).atTags("other-group/demo"));
+    @DisplayName("没命中任何前缀：只发普通卡片，不再 @所有人")
+    void unmatchedPrefixSendsPlainCard() {
+        assertEquals("", new MentionResolver(props()).atTags("other-group/demo"));
     }
 
     @Test
-    @DisplayName("配置里写 all 也按 @所有人 生成，不套引号")
+    @DisplayName("命中前缀但没配成员（或只配了群）：只发普通卡片")
+    void matchedWithoutPeopleSendsPlainCard() {
+        FeishuProperties props = new FeishuProperties();
+        FeishuProperties.MentionRule rule = new FeishuProperties.MentionRule();
+        rule.setPrefix("1998-web/");
+        rule.setChatId("oc_web");
+        props.getMentionRules().add(rule);
+
+        assertEquals("", new MentionResolver(props).atTags("1998-web/pcWeb"));
+        assertEquals("oc_web", new MentionResolver(props).chatIdFor("1998-web/pcWeb"),
+                "没配 people 不能影响这条规则的群路由");
+    }
+
+    @Test
+    @DisplayName("配置里显式写 all 才 @所有人，不套引号")
     void allInRule() {
-        FeishuProperties props = props();
-        props.getMentionRules().clear();
+        FeishuProperties props = new FeishuProperties();
         addRule(props, "1998java/", "all");
 
         assertEquals("<at id=all></at>", new MentionResolver(props).atTags("1998java/user_center"));
     }
 
     @Test
-    @DisplayName("空规则配置不报错，按未命中处理")
+    @DisplayName("空规则配置不报错，一律是普通卡片")
     void emptyRules() {
-        FeishuProperties props = new FeishuProperties();
-        props.setMentionFallbackAll(false);
-
-        assertEquals("", new MentionResolver(props).atTags("1998java/user_center"));
-        assertFalse(new MentionResolver(props()).atTags(null).isEmpty(), "空路径算未命中，走 @所有人");
+        assertEquals("", new MentionResolver(new FeishuProperties()).atTags("1998java/user_center"));
+        assertEquals("", new MentionResolver(props()).atTags(null), "空路径算未命中，发普通卡片");
     }
 
     @Test
@@ -112,9 +117,9 @@ class MentionResolverTest {
     void displayNameResolvedToOpenId() {
         FeishuProperties props = new FeishuProperties();
         addRule(props, "1998java/", "张三");
-        props.setMentionFallbackAll(false);
         FeishuMessageService service = Mockito.mock(FeishuMessageService.class);
-        Mockito.when(service.openIdsByName("张三")).thenReturn(Collections.singletonList("ou_zhangsan"));
+        Mockito.when(service.openIdsByName("张三", null))
+                .thenReturn(Collections.singletonList("ou_zhangsan"));
 
         assertEquals("<at id=\"ou_zhangsan\"></at>",
                 new MentionResolver(props, service).atTags("1998java/user_center"));
@@ -125,9 +130,8 @@ class MentionResolverTest {
     void duplicateNamesAllMentioned() {
         FeishuProperties props = new FeishuProperties();
         addRule(props, "1998java/", "张三");
-        props.setMentionFallbackAll(false);
         FeishuMessageService service = Mockito.mock(FeishuMessageService.class);
-        Mockito.when(service.openIdsByName("张三"))
+        Mockito.when(service.openIdsByName("张三", null))
                 .thenReturn(Arrays.asList("ou_zhangsan_1", "ou_zhangsan_2"));
 
         String tags = new MentionResolver(props, service).atTags("1998java/user_center");
@@ -137,14 +141,63 @@ class MentionResolverTest {
     }
 
     @Test
-    @DisplayName("群里找不到这个名字就跳过，不 @ 错人，也不影响别的规则")
+    @DisplayName("群里找不到这个名字就跳过，卡片照常发，也不影响别的规则")
     void unknownDisplayNameSkipped() {
         FeishuProperties props = new FeishuProperties();
         addRule(props, "1998java/", "查无此人");
-        props.setMentionFallbackAll(false);
         FeishuMessageService service = Mockito.mock(FeishuMessageService.class);
 
         assertEquals("", new MentionResolver(props, service).atTags("1998java/user_center"));
+    }
+
+    @Test
+    @DisplayName("群路由：命中的规则用规则里的 chat-id，没命中用默认审批群")
+    void chatRouting() {
+        FeishuProperties props = props();
+        props.setChatId("oc_default");
+        props.getMentionRules().get(0).setChatId("oc_web");
+        props.getMentionRules().get(1).setChatId("oc_java");
+        MentionResolver resolver = new MentionResolver(props);
+
+        assertEquals("oc_web", resolver.chatIdFor("1998-web/pcWeb"));
+        assertEquals("oc_java", resolver.chatIdFor("1998java/user_center"));
+        assertEquals("oc_default", resolver.chatIdFor("other-group/demo"));
+    }
+
+    @Test
+    @DisplayName("群路由：多条规则命中时第一条配了 chat-id 的赢，没配的继续往后找")
+    void chatRoutingFirstConfiguredWins() {
+        FeishuProperties props = new FeishuProperties();
+        props.setChatId("oc_default");
+        addRule(props, "1998java", "ou_a");           // 命中但没配 chat-id
+        FeishuProperties.MentionRule specific = new FeishuProperties.MentionRule();
+        specific.setPrefix("1998java/user_center");
+        specific.setChatId("oc_specific");
+        props.getMentionRules().add(specific);
+        MentionResolver resolver = new MentionResolver(props);
+
+        assertEquals("oc_specific", resolver.chatIdFor("1998java/user_center"),
+                "前一条没配 chat-id 时应该继续用后一条，而不是直接回落默认群");
+        props.getMentionRules().get(0).setChatId("oc_broad");
+        assertEquals("oc_broad", resolver.chatIdFor("1998java/user_center"),
+                "两条都配了就按配置顺序，第一条优先");
+    }
+
+    @Test
+    @DisplayName("按目标群解析显示名：同一个名字在不同群里换成各自的 open_id")
+    void displayNameResolvedInTargetChat() {
+        FeishuProperties props = new FeishuProperties();
+        addRule(props, "1998java/", "张三");
+        FeishuMessageService service = Mockito.mock(FeishuMessageService.class);
+        Mockito.when(service.openIdsByName("张三", "oc_java"))
+                .thenReturn(Collections.singletonList("ou_java_zhangsan"));
+        Mockito.when(service.openIdsByName("张三", "oc_web"))
+                .thenReturn(Collections.singletonList("ou_web_zhangsan"));
+
+        assertEquals("<at id=\"ou_java_zhangsan\"></at>",
+                new MentionResolver(props, service).atTags("1998java/user_center", "oc_java"));
+        assertEquals("<at id=\"ou_web_zhangsan\"></at>",
+                new MentionResolver(props, service).atTags("1998java/user_center", "oc_web"));
     }
 
     private int count(String text, String part) {

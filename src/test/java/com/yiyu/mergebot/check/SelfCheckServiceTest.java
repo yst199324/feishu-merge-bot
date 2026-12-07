@@ -84,7 +84,7 @@ class SelfCheckServiceTest {
 
         // 默认全部正常，各用例只改自己关心的那一项
         when(yunxiao.listRepositories(anyString())).thenReturn(Collections.emptyList());
-        when(messageService.listChats()).thenReturn(listChatResp());
+        when(messageService.listChats()).thenReturn(listChatResp(CHAT_ID));
         when(messageService.chatProfile(CHAT_ID)).thenReturn(healthyProbe(null));
         when(wsRunner.isConnected()).thenReturn(true);
 
@@ -336,6 +336,50 @@ class SelfCheckServiceTest {
     }
 
     @Test
+    @DisplayName("多群：默认群和规则群都单独检查，标题带上来源，不会只看默认群")
+    void checksEveryConfiguredChat() throws Exception {
+        FeishuProperties.MentionRule rule = new FeishuProperties.MentionRule();
+        rule.setPrefix("1998java/");
+        rule.setChatId("oc_java");
+        feishuProps.setMentionRules(Collections.singletonList(rule));
+
+        when(messageService.chatProfile("oc_java")).thenReturn(healthyProbe(null));
+        when(messageService.listChats()).thenReturn(listChatResp(CHAT_ID, "oc_java"));
+
+        Report report = service.run(false);
+
+        assertNotNull(find(report, "审批群可访问 · 默认群"));
+        assertNotNull(find(report, "审批群可访问 · 1998java/"));
+        assertTrue(find(report, "应用凭证、能列群").getDetail().contains("2 个群都在"),
+                find(report, "应用凭证、能列群").getDetail());
+    }
+
+    @Test
+    @DisplayName("规则群机器人没进群：必须报出来，不能因为默认群正常就全绿")
+    void badRuleChatIsReported() throws Exception {
+        FeishuProperties.MentionRule rule = new FeishuProperties.MentionRule();
+        rule.setPrefix("1998-web/");
+        rule.setChatId("oc_web_typo");
+        feishuProps.setMentionRules(Collections.singletonList(rule));
+
+        ChatProbe bad = new ChatProbe();
+        bad.setChatOk(false);
+        bad.setChatErrorCode(230002);
+        bad.setChatErrorMsg("Bot/User can NOT be out of the chat");
+        when(messageService.chatProfile("oc_web_typo")).thenReturn(bad);
+        // 列群列表里也没有这个群：两头都要能看出来
+        when(messageService.listChats()).thenReturn(listChatResp(CHAT_ID));
+
+        Report report = service.run(false);
+
+        Result item = find(report, "审批群可访问 · 1998-web/");
+        assertEquals(Level.FAIL, item.getLevel());
+        assertTrue(item.getDetail().contains("230002"), item.getDetail());
+        assertTrue(find(report, "应用凭证、能列群").getDetail().contains("1998-web/"),
+                find(report, "应用凭证、能列群").getDetail());
+    }
+
+    @Test
     @DisplayName("内部入口开着：通过")
     void internalEndpointOnIsPass() {
         SelfCheckService enabled = new SelfCheckService(yunxiao, yunxiaoProps, feishuProps, pollProps,
@@ -356,12 +400,16 @@ class SelfCheckServiceTest {
         return probe;
     }
 
-    private ListChatResp listChatResp() {
-        ListChat chat = new ListChat();
-        chat.setChatId(CHAT_ID);
-        chat.setName("审批群");
+    private ListChatResp listChatResp(String... chatIds) {
+        ListChat[] chats = new ListChat[chatIds.length];
+        for (int i = 0; i < chatIds.length; i++) {
+            ListChat chat = new ListChat();
+            chat.setChatId(chatIds[i]);
+            chat.setName("群" + i);
+            chats[i] = chat;
+        }
         ListChatRespBody body = new ListChatRespBody();
-        body.setItems(new ListChat[]{chat});
+        body.setItems(chats);
         ListChatResp resp = new ListChatResp();
         resp.setData(body);
         return resp;

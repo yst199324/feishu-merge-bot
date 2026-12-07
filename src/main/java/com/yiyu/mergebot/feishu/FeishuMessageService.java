@@ -32,6 +32,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -53,6 +54,15 @@ public class FeishuMessageService {
 
     /** 查姓名的重试间隔：失败后先等 500ms，再 1s，再 2s，共 3 次重试机会 */
     private static final long[] NAME_RETRY_DELAY_MS = {500L, 1000L, 2000L};
+
+    /**
+     * 拉群成员失败后，成功过的群至少等多久再重试。
+     *
+     * 为什么需要这个下限：失败时"保留原过期时间"在缓存已经过期的情况下是无效的——
+     * 原过期时间本来就是过去时，下次点击还是会重新拉。给它一个短宽限期，
+     * 才能让飞书接口抖动时沿用旧名单、不每次点击都翻 5 页。
+     */
+    private static final long MEMBER_FAILURE_RETRY_MS = 30_000L;
 
     private final Client client;
     private final FeishuProperties props;
@@ -77,22 +87,26 @@ public class FeishuMessageService {
      */
     private final LoadingCache<String, String> nameCache;
 
-    /** 审批群成员 open_id 集合，整批缓存 */
-    private volatile Set<String> memberIds = Collections.emptySet();
-
     /**
-     * 群成员「显示名 -> open_id 列表」。
+     * 每个群一份成员快照：按 chat_id 分开缓存。
      *
-     * 卡片 @ 人只认 open_id，但运维配规则时记名字最自然，所以在这里顺手存一份映射。
-     * 群成员接口本来就带 name 字段（判断权限时已经拉过名单），不需要额外的通讯录权限。
-     *
-     * 值用列表而不是单个 id：群里可能有两个同名的人，配置里写一个名字时两个都 @，
-     * 不做猜测性取舍（少 @ 一个人比多 @ 一个人更容易漏事）。
+     * 卡片现在会发到多个群，权限校验和「显示名换 open_id」都必须用**卡片所在群**的名单。
+     * 共用一份缓存会串群：拿 A 群的名单判断 B 群卡片的操作人，要么误拒、要么越权。
      */
-    private volatile Map<String, List<String>> memberNames = Collections.emptyMap();
+    private final Map<String, MemberSnapshot> memberCache = new ConcurrentHashMap<>();
 
-    /** 上面这份缓存的有效期截止时刻 */
-    private volatile long memberCacheExpireAt = 0L;
+    /** 单个群的成员名单快照。构造后只读，替换引用即可，不需要逐字段同步。 */
+    private static class MemberSnapshot {
+        final Set<String> ids;
+        final Map<String, List<String>> names;
+        final long expireAt;
+
+        MemberSnapshot(Set<String> ids, Map<String, List<String>> names, long expireAt) {
+            this.ids = ids;
+            this.names = names;
+            this.expireAt = expireAt;
+        }
+    }
 
     public FeishuMessageService(Client client, FeishuProperties props) {
         this.client = client;
@@ -351,24 +365,31 @@ public class FeishuMessageService {
      * 机器人只有应用身份；而群成员列表本来就带 name，拉一次就能用，复用同一份缓存。
      *
      * 群里有两个同名的人时返回两个 id，由调用方全部 @——漏 @ 一个人比多 @ 一个人更容易误事。
+     *
+     * @param chatId 卡片要发到的群，由调用方按项目路径算出来；空值才回落到默认审批群。
+     *               不提供「只传名字」的重载：那种写法会静默用默认群，
+     *               配在前端群的人就永远换不到 open_id。
      */
-    public List<String> openIdsByName(String name) {
+    public List<String> openIdsByName(String name, String chatId) {
         String key = name == null ? "" : name.trim();
         if (key.isEmpty()) {
             return Collections.emptyList();
         }
-        String chatId = props.getChatId();
-        if (!StringUtils.hasText(chatId)) {
+        String target = StringUtils.hasText(chatId) ? chatId : props.getChatId();
+        if (!StringUtils.hasText(target)) {
             return Collections.emptyList();
         }
-        if (memberNames.isEmpty() || System.currentTimeMillis() > memberCacheExpireAt) {
-            refreshMembers(chatId);
+        MemberSnapshot snapshot = memberCache.get(target);
+        if (snapshot == null || System.currentTimeMillis() > snapshot.expireAt) {
+            refreshMembers(target);
+            snapshot = memberCache.get(target);
         }
-        List<String> hit = memberNames.get(key);
+        List<String> hit = snapshot == null ? null : snapshot.names.get(key);
         if (hit == null) {
             // 名单里没有这个名字：可能是刚进群的人，强制刷一次再判
-            refreshMembers(chatId, true);
-            hit = memberNames.get(key);
+            refreshMembers(target, true);
+            snapshot = memberCache.get(target);
+            hit = snapshot == null ? null : snapshot.names.get(key);
         }
         return hit == null ? Collections.emptyList() : hit;
     }
@@ -388,25 +409,32 @@ public class FeishuMessageService {
      *
      * 注意：**一次点击最多拉一次名单**。缓存过期会先拉一次，拉完如果这人还不在里面，
      * 不再走强制刷新——否则同一次点击会连拉两遍（每遍最多 5 页）。
+     *
+     * @param chatId 目标群的 chat_id，由调用方按项目路径算出来；空值才回落到默认审批群。
+     *               放行规则不变：白名单 或 该群成员，两者取或。
+     *               不提供「只传 openId」的重载：那种写法会静默用默认群，多群下必然判错。
      */
-    public boolean isGroupMember(String openId) {
-        String chatId = props.getChatId();
-        if (!StringUtils.hasText(chatId) || !StringUtils.hasText(openId)) {
+    public boolean isGroupMember(String openId, String chatId) {
+        String target = StringUtils.hasText(chatId) ? chatId : props.getChatId();
+        if (!StringUtils.hasText(target) || !StringUtils.hasText(openId)) {
             return false;
         }
+        MemberSnapshot snapshot = memberCache.get(target);
         // 记下"本次是否因为过期而拉过"，用来避免下面重复拉取
-        boolean refreshed = System.currentTimeMillis() > memberCacheExpireAt;
+        boolean refreshed = snapshot == null || System.currentTimeMillis() > snapshot.expireAt;
         if (refreshed) {
-            refreshMembers(chatId);
+            refreshMembers(target);
+            snapshot = memberCache.get(target);
         }
-        if (memberIds.contains(openId)) {
+        if (snapshot != null && snapshot.ids.contains(openId)) {
             return true;
         }
         // 没命中：可能是刚进群的人，绕过缓存再查一次；本次已经拉过就不重复了
         if (!refreshed) {
-            refreshMembers(chatId, true);
+            refreshMembers(target, true);
+            snapshot = memberCache.get(target);
         }
-        return memberIds.contains(openId);
+        return snapshot != null && snapshot.ids.contains(openId);
     }
 
     private synchronized void refreshMembers(String chatId) {
@@ -423,7 +451,8 @@ public class FeishuMessageService {
      */
     private synchronized void refreshMembers(String chatId, boolean force) {
         long now = System.currentTimeMillis();
-        if (!force && now < memberCacheExpireAt) {
+        MemberSnapshot cached = memberCache.get(chatId);
+        if (!force && cached != null && now < cached.expireAt) {
             // 并发进来时，前一个线程刚刷过，直接用
             return;
         }
@@ -476,22 +505,28 @@ public class FeishuMessageService {
                 }
             }
             int ttl = props.getGroupMemberCacheSeconds();
-            memberIds = Collections.unmodifiableSet(ids);
             // 值也包成不可变：openIdsByName 会把列表直接给调用方，避免有人误改缓存
             Map<String, List<String>> frozenNames = new HashMap<>();
             for (Map.Entry<String, List<String>> e : names.entrySet()) {
                 frozenNames.put(e.getKey(), Collections.unmodifiableList(e.getValue()));
             }
-            memberNames = Collections.unmodifiableMap(frozenNames);
-            memberCacheExpireAt = now + Math.max(ttl, 0) * 1000L;
-            log.info("审批群成员已刷新，共 {} 人，缓存 {} 秒", ids.size(), ttl);
+            memberCache.put(chatId, new MemberSnapshot(
+                    Collections.unmodifiableSet(ids),
+                    Collections.unmodifiableMap(frozenNames),
+                    now + Math.max(ttl, 0) * 1000L));
+            log.info("群成员已刷新，共 {} 人，缓存 {} 秒 chatId={}", ids.size(), ttl, chatId);
         } catch (Exception e) {
-            // 保留旧缓存，别因为一次抖动把所有人挡在外面
-            log.warn("拉群成员列表失败，沿用上次结果（{} 人）: {}", memberIds.size(), e.getMessage());
-            if (memberIds.isEmpty()) {
-                // 从来没成功过，给一个很短的过期时间，下次点击立刻重试
-                memberCacheExpireAt = now;
-            }
+            // 成功过的群：保留旧名单继续用，不因为一次接口抖动就把过期时间清零、导致每次点击重拉 5 页。
+            // 从没成功过的群：旧名单是空的，给 now 让下次点击立刻重试，不能拿空名单一直拒人。
+            // 注意不能直接沿用 cached.expireAt：本次往往正是因为它过期才来刷新的，那个时刻已经过去，
+            // 沿用等于没改。所以取"原过期时间"和"现在起宽限 30 秒"里更晚的那个。
+            int oldSize = cached == null ? 0 : cached.ids.size();
+            log.warn("拉群成员列表失败，沿用上次结果（{} 人）chatId={}: {}", oldSize, chatId, e.getMessage());
+            Set<String> oldIds = cached == null ? Collections.emptySet() : cached.ids;
+            Map<String, List<String>> oldNames = cached == null ? Collections.emptyMap() : cached.names;
+            long nextRetry = cached == null ? now
+                    : Math.max(cached.expireAt, now + MEMBER_FAILURE_RETRY_MS);
+            memberCache.put(chatId, new MemberSnapshot(oldIds, oldNames, nextRetry));
         }
     }
 

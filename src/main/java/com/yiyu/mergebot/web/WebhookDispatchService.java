@@ -5,6 +5,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
 import com.yiyu.mergebot.feishu.FeishuMessageService;
+import com.yiyu.mergebot.feishu.ChatRouter;
+import com.yiyu.mergebot.feishu.MentionResolver;
 import com.yiyu.mergebot.support.IdempotentStore;
 import com.yiyu.mergebot.yunxiao.CommitItem;
 import com.yiyu.mergebot.yunxiao.MrView;
@@ -57,6 +59,7 @@ public class WebhookDispatchService {
     private final CardFactory cardFactory;
     private final FeishuMessageService messageService;
     private final IdempotentStore idempotent;
+    private final ChatRouter chatRouter;
     private final ObjectMapper mapper = new ObjectMapper();
 
     /**
@@ -69,16 +72,29 @@ public class WebhookDispatchService {
     @Value("${mergebot.use-payload-commit:true}")
     private boolean usePayloadCommit;
 
+    /** 测试用：按同一份配置构造真实路由，避免用这个构造器写测试时路由永远是默认群 */
     public WebhookDispatchService(FeishuProperties feishuProps,
                                   YunxiaoClient yunxiaoClient,
                                   CardFactory cardFactory,
                                   FeishuMessageService messageService,
                                   IdempotentStore idempotent) {
+        this(feishuProps, yunxiaoClient, cardFactory, messageService, idempotent,
+                new ChatRouter(feishuProps, new MentionResolver(feishuProps)));
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public WebhookDispatchService(FeishuProperties feishuProps,
+                                  YunxiaoClient yunxiaoClient,
+                                  CardFactory cardFactory,
+                                  FeishuMessageService messageService,
+                                  IdempotentStore idempotent,
+                                  ChatRouter chatRouter) {
         this.feishuProps = feishuProps;
         this.yunxiaoClient = yunxiaoClient;
         this.cardFactory = cardFactory;
         this.messageService = messageService;
         this.idempotent = idempotent;
+        this.chatRouter = chatRouter;
     }
 
     /**
@@ -93,22 +109,9 @@ public class WebhookDispatchService {
      * @param deliveryId 云效投递编号，去重键的唯一组成
      */
     public DispatchResult dispatch(String raw, String deliveryId) {
-        // 空编号会把去重键拼成 "yx:dlv:null"，所有请求共用这一个键，
-        // 30 分钟内除第一条外全部被判成重复、静默丢弃——这是本项目最怕的故障形态。
-        // 两个入口都已在门口拦过（缺头直接 400），这里再判一次是为了让
-        // "将来新增调用方忘了校验"在开发和测试阶段就炸出来，而不是上线后
-        // 表现成"卡片偶尔不发、日志一切正常"。注意 String 拼 null 不会抛异常，
-        // 只会默默拼出 "null"，靠编译器和运行时不报错。
-        if (!StringUtils.hasText(deliveryId)) {
-            if (StringUtils.hasText(raw)) {
-                log.error("投递编号为空，拒绝处理（会拼出共用键 yx:dlv:null）");
-            } else {
-                // 监听服务启动时会发一次"空报文、不带编号"的可达性探测。
-                // 这是设计好的行为，不是故障，所以记 info 而不是 error——
-                // 每次重启都刷一条 ERROR，久了大家就不看 ERROR 了，真的丢编号时反而没人注意
-                log.info("收到空报文且没有投递编号，按可达性探测处理，返回永久失败");
-            }
-            return DispatchResult.permanentFail("失败：投递编号为空，拒绝处理");
+        DispatchResult invalid = rejectBlankDelivery(deliveryId, raw);
+        if (invalid != null) {
+            return invalid;
         }
 
         JsonNode root = parse(raw);
@@ -131,16 +134,50 @@ public class WebhookDispatchService {
                     + "。看报文里的 object_attributes 再核对字段映射");
         }
 
-        // 投递级去重：同一个投递编号就是同一份报文，重推多少次都只处理一次。
-        //
-        // ⚠️ 键里**只能有投递编号**，不拼动作名。之前是"仓库+编号+动作名"，
-        // 结果同一个请求"关掉-重开-再关掉-再重开"时，两次 reopen 的键完全一样，
-        // 第二次重开的卡片被当成重复静默丢掉——审批链直接断在那里，而且日志看着一切正常。
-        //
-        // ⚠️ 必须是三态，不能用"第一次/重复"两态：
-        // 处理需要几十秒（最多三次云效调用），上游可能等不及就重推了。两态会把
-        // "还在处理中"和"已经处理完"都答成"已完成"，上游据此删掉消息；
-        // 而第一次处理万一最后失败，这条消息就静默消失。
+        return processDelivery(root, attrs, repoId, localId, deliveryId);
+    }
+
+    /**
+     * 空投递编号一律拒绝。
+     *
+     * 空编号会把去重键拼成 "yx:dlv:null"，所有请求共用这一个键，
+     * 30 分钟内除第一条外全部被判成重复、静默丢弃——这是本项目最怕的故障形态。
+     * 两个入口都已在门口拦过（缺头直接 400），这里再判一次是为了让
+     * "将来新增调用方忘了校验"在开发和测试阶段就炸出来，而不是上线后
+     * 表现成"卡片偶尔不发、日志一切正常"。注意 String 拼 null 不会抛异常，
+     * 只会默默拼出 "null"，靠编译器和运行时不报错。
+     *
+     * @return null = 编号正常，可以继续
+     */
+    private DispatchResult rejectBlankDelivery(String deliveryId, String raw) {
+        if (StringUtils.hasText(deliveryId)) {
+            return null;
+        }
+        if (StringUtils.hasText(raw)) {
+            log.error("投递编号为空，拒绝处理（会拼出共用键 yx:dlv:null）");
+        } else {
+            // 监听服务启动时会发一次"空报文、不带编号"的可达性探测。
+            // 这是设计好的行为，不是故障，所以记 info 而不是 error——
+            // 每次重启都刷一条 ERROR，久了大家就不看 ERROR 了，真的丢编号时反而没人注意
+            log.info("收到空报文且没有投递编号，按可达性探测处理，返回永久失败");
+        }
+        return DispatchResult.permanentFail("失败：投递编号为空，拒绝处理");
+    }
+
+    /**
+     * 投递级去重 + 发卡 + 关门。
+     *
+     * ⚠️ 键里**只能有投递编号**，不拼动作名。之前是"仓库+编号+动作名"，
+     * 结果同一个请求"关掉-重开-再关掉-再重开"时，两次 reopen 的键完全一样，
+     * 第二次重开的卡片被当成重复静默丢掉——审批链直接断在那里，而且日志看着一切正常。
+     *
+     * ⚠️ 必须是三态，不能用"第一次/重复"两态：
+     * 处理需要几十秒（最多三次云效调用），上游可能等不及就重推了。两态会把
+     * "还在处理中"和"已经处理完"都答成"已完成"，上游据此删掉消息；
+     * 而第一次处理万一最后失败，这条消息就静默消失。
+     */
+    private DispatchResult processDelivery(JsonNode root, JsonNode attrs, String repoId,
+                                           String localId, String deliveryId) {
         String dedupKey = dedupKeyOf(deliveryId);
         IdempotentStore.Claim claim = idempotent.claim(dedupKey);
         if (claim == IdempotentStore.Claim.IN_FLIGHT) {
@@ -219,7 +256,7 @@ public class WebhookDispatchService {
     private DispatchResult pushCardAndClassify(JsonNode root, JsonNode attrs, String repoId, String localId,
                                                String deliveryId, String dedupKey) {
         try {
-            return pushCard(root, attrs, repoId, localId, deliveryId);
+            return pushCard(root, attrs, repoId, localId, deliveryId, dedupKey);
         } catch (YunxiaoException e) {
             // 发卡失败必须撤销登记：否则云效后台点「重新投递」会被当成重复请求挡掉，
             // 这张卡片再也没有补发的机会。撤销后重投会重新走一遍，最坏是多一张卡。
@@ -255,8 +292,20 @@ public class WebhookDispatchService {
      * @param deliveryId 只用于日志，方便和云效后台的投递记录逐条对号
      */
     private DispatchResult pushCard(JsonNode root, JsonNode attrs, String repoId, String localId,
-                                    String deliveryId) {
+                                    String deliveryId, String dedupKey) {
         String repoName = resolveRepoName(root, attrs, repoId);
+
+        // 目标群按项目路径路由。一个群都没有就别往下走了：
+        // 查提交、查链接、发卡全是白费，而且必须撤掉投递登记，
+        // 否则云效后台「重新投递」会被当成处理中/已完成挡掉。
+        String chatId = chatRouter.chatIdFor(repoName);
+        if (!StringUtils.hasText(chatId)) {
+            idempotent.forget(dedupKey);
+            log.warn("仓库 {} 没有可用的目标群（未命中任何规则且没配默认群），本条投递不处理 repo={} mr={}",
+                    repoName, repoId, localId);
+            return DispatchResult.permanentFail("失败：仓库 " + repoName
+                    + " 没有可用的目标群。在 feishu.chat-id 或 mention-rules 的 chat-id 里配一个群后重新投递");
+        }
 
         // 以云效接口查到的为准，不信 Webhook 报文里的状态
         MrView mr = yunxiaoClient.getChangeRequest(repoId, localId);
@@ -281,11 +330,12 @@ public class WebhookDispatchService {
         }
 
         String webUrl = webUrlOf(attrs, repoName, localId, mr);
-        String card = cardFactory.approvalCard(repoName, repoId, localId, mr, commits, webUrl, latestOnly);
-        String messageId = messageService.sendCard(feishuProps.getChatId(), card);
-        log.info("已推送审批卡片 repo={} mr={} 投递={} 提交数={} 来源={} messageId={}",
+        String card = cardFactory.approvalCard(repoName, repoId, localId, mr, commits,
+                webUrl, latestOnly, chatId);
+        String messageId = messageService.sendCard(chatId, card);
+        log.info("已推送审批卡片 repo={} mr={} 投递={} 提交数={} 来源={} 群={} messageId={}",
                 repoId, localId, deliveryId, commits.size(),
-                latestOnly ? "报文 last_commit" : "比较分支接口", messageId);
+                latestOnly ? "报文 last_commit" : "比较分支接口", chatId, messageId);
         return DispatchResult.done("成功：已发卡片 repo=" + repoId + " mr=" + localId + " 投递=" + deliveryId
                 + " 提交数=" + commits.size()
                 + " 提交来源=" + (latestOnly ? "报文" : "接口") + " messageId=" + messageId);

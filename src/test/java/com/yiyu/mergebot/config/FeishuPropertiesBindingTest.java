@@ -13,7 +13,6 @@ import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 配置模板里的 mention-rules 必须真的能绑定到 FeishuProperties。
@@ -38,6 +37,8 @@ class FeishuPropertiesBindingTest {
         assertEquals(Arrays.asList("XXX"), props.getMentionRules().get(0).getPeople());
         assertEquals("1998java/", props.getMentionRules().get(1).getPrefix());
         assertEquals(Arrays.asList("YYY", "ZZ"), props.getMentionRules().get(1).getPeople());
-        assertTrue(props.isMentionFallbackAll());
+        assertEquals("oc_这里填前端群会话ID", props.getMentionRules().get(0).getChatId(),
+                "chat-id 必须能绑定，否则群路由静默失效、所有卡片还发默认群");
+        assertEquals("oc_这里填后端群会话ID", props.getMentionRules().get(1).getChatId());
     }
 }
