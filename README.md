@@ -479,7 +479,7 @@ http://你的公网IP:18123/test/doctor
 | 参数 | 作用 | 默认 |
 |---|---|---|
 | `?card=false` | 不发测试卡片 | 默认**会**发一张到群里 |
-| `?format=json` | 返回结构化数据，给脚本用：`{"success":true,"data":{"time","summary","counts","groups":[{"name","items":[{"no","level","levelLabel","title","detail","fix"}]}]}}`。`level` 是 `PASS/WARN/FAIL/SKIP`，`levelLabel` 是中文 | 默认纯文本，人看 |
+| `?format=json` | 返回结构化数据，给脚本用：`{"success":true,"data":{"time","summary","counts":{"total","pass","warn","fail","skip"},"groups":[{"name","items":[{"no","level","levelLabel","title","detail","fix"}]}]}}`。`level` 是 `PASS/WARN/FAIL/SKIP`，`levelLabel` 是中文 | 默认纯文本，人看 |
 
 ```bash
 # 纯文本（默认）
@@ -543,7 +543,7 @@ curl "127.0.0.1:8081/test/doctor?format=json"
 
 ```
 ======== 合并审批机器人 · 自检 ========
-2026-11-19 13:20:41    共 20 项：通过 14 · 待确认 3 · 需要修 2 · 跳过 1
+2026-11-19 13:20:41    共 21 项：通过 15 · 待确认 3 · 需要修 2 · 跳过 1
 
 最先要修：11 审批群可访问
 
@@ -620,9 +620,22 @@ curl 127.0.0.1:8081/test/card
 
 # 发一张真实数据的卡片（换成你的仓库 ID 和合并请求编号）
 curl "127.0.0.1:8081/test/card?repo=你的仓库ID&mr=合并请求编号"
+
+# 轮询模式：不等定时，立刻扫一轮（会真发卡片）
+curl 127.0.0.1:8081/test/scan
 ```
 
-> 最后一条的 URL **必须加双引号**，否则 `&` 会被 shell 当成后台执行符吃掉，只传了前半个参数。
+`/test/scan` 只在开了轮询时可用，没开时直接返回"轮询没开启"。它返回当前记住了哪些已经发过卡的请求：
+
+```json
+{"success": true, "data": {"sent": 2, "items": [
+  {"repoId": "1234567", "localId": "42", "fingerprint": "a1b2c3"}
+]}}
+```
+
+`sent` 是记录条数，`fingerprint` 是上次发卡时的内容指纹——同一个请求再扫一轮，指纹没变就不会重复发卡。
+
+> 带 `repo=` 和 `mr=` 的那条 test/card，URL **必须加双引号**，否则 `&` 会被 shell 当成后台执行符吃掉，只传了前半个参数。
 
 卡片到了群里之后，**在卡片上点一下按钮**，服务端日志会出现「收到卡片回调」——出现这行，说明长连接和按钮回调也通了。
 
@@ -766,6 +779,14 @@ mergebot:
 仓库 ID 从哪来：[5.3](#53-拿仓库-id)。
 
 服务启动 15 秒后扫第一轮，之后每分钟一轮。功能完全一样，只是延迟一分钟。
+
+想立刻确认轮询通不通，不用干等，直接跑一次：
+
+```bash
+curl 127.0.0.1:8081/test/scan
+```
+
+它在轮询没开时会返回"轮询没开启"；开着就会立刻扫一轮并把卡片发出去，同时返回这一轮记住了哪些请求（`sent` + `items` 明细）。
 
 > **轮询配置不在 `.env` 里，属于 `application.yml` 的结构部分。** 所以服务器开了轮询之后，下次把仓库里那份 `application.yml` 整份覆盖上去，`enabled: true` 会被重置回 `false`。
 >
