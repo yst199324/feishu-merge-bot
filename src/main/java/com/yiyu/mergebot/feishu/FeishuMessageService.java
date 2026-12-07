@@ -211,9 +211,15 @@ public class FeishuMessageService {
         }
     }
 
-    /** 机器人所在的群列表，用来查 chat_id */
+    /**
+     * 机器人所在的群列表，用来查 chat_id。
+     *
+     * **只取第一页 20 个，不翻页**：这个接口只服务于「自检看配置的群在不在」和
+     * `/test/chats` 抄群 ID，机器人正常不会在几十个群里。群更多时拿到 hasMore=true，
+     * 调用方要在报告和日志里说明「只查了前 20 个」，避免用户误以为后面也验证过了。
+     */
     public ListChatResp listChats() throws Exception {
-        ListChatResp resp = client.im().chat().list(ListChatReq.newBuilder().pageSize(50).build());
+        ListChatResp resp = client.im().chat().list(ListChatReq.newBuilder().pageSize(20).build());
         // 接口失败时 getData() 是 null，直接取 items 会抛空指针，
         // 真实的飞书错误码就被埋掉了。这里主动转成带 code/msg 的异常。
         if (!resp.success() || resp.getData() == null) {

@@ -2,6 +2,8 @@ package com.yiyu.mergebot.web;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.lark.oapi.service.im.v1.model.ListChat;
+import com.lark.oapi.service.im.v1.model.ListChatResp;
 import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
 import com.yiyu.mergebot.feishu.ChatRouter;
@@ -405,16 +407,29 @@ public class TestController {
         }
     }
 
-    /** 机器人所在的群列表，用来拿 chat_id */
+    /**
+     * 机器人所在的群列表，用来拿 chat_id。
+     *
+     * 只列第一页 20 个，不翻页；群更多时日志会说明"其余未列出"，
+     * 免得有人在这份列表里找不到自己的群，误以为是机器人没进群。
+     */
     @GetMapping("/chats")
     public Object chats() {
         try {
+            ListChatResp resp = messageService.listChats();
+            ListChat[] chats = resp.getData().getItems();
+            if (Boolean.TRUE.equals(resp.getData().getHasMore())) {
+                log.warn("/test/chats 只列出前 {} 个群，其余群未列出（群太多时请直接在飞书客户端看会话 ID）",
+                        chats == null ? 0 : chats.length);
+            }
             List<Map<String, String>> list = new ArrayList<>();
-            for (com.lark.oapi.service.im.v1.model.ListChat chat : messageService.listChats().getData().getItems()) {
-                Map<String, String> m = new LinkedHashMap<>();
-                m.put("chatId", chat.getChatId());
-                m.put("name", chat.getName());
-                list.add(m);
+            if (chats != null) {
+                for (ListChat chat : chats) {
+                    Map<String, String> m = new LinkedHashMap<>();
+                    m.put("chatId", chat.getChatId());
+                    m.put("name", chat.getName());
+                    list.add(m);
+                }
             }
             return list;
         } catch (Exception e) {

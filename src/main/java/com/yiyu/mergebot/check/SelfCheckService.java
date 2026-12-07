@@ -545,13 +545,19 @@ public class SelfCheckService {
                     }
                 }
             }
+            // 只取了第一页：群多时必须说清楚"后面没查"，否则「配置的群不在列表里」
+            // 会被当成 chat-id 写错，白排查一轮
+            boolean hasMore = Boolean.TRUE.equals(resp.getData().getHasMore());
+            if (hasMore) {
+                log.warn("机器人所在群超过 {} 个，自检只检查第一页这 {} 个，其余群不检查", n, n);
+            }
             List<String> missing = new ArrayList<>();
             for (ChatTarget target : targets) {
                 if (!present.contains(target.chatId)) {
                     missing.add(target.label);
                 }
             }
-            items.add(pass("应用凭证、能列群", chatsDetail(n, targets, missing)));
+            items.add(pass("应用凭证、能列群", chatsDetail(n, hasMore, targets, missing)));
             return true;
         } catch (Exception e) {
             items.add(feishuCredentialFailure(e.getMessage()));
@@ -559,15 +565,24 @@ public class SelfCheckService {
         }
     }
 
-    /** 列群这一步的结论文案：重点说清「配置的群有几个不在这份列表里」 */
-    private String chatsDetail(int chatCount, List<ChatTarget> targets, List<String> missing) {
+    /**
+     * 列群这一步的结论文案：重点说清「配置的群有几个不在这份列表里」。
+     *
+     * hasMore=true 时列表只到第一页，所以"没找到"不能下死结论——
+     * 那个群完全可能在没查的那部分里。
+     */
+    private String chatsDetail(int chatCount, boolean hasMore, List<ChatTarget> targets,
+                               List<String> missing) {
+        String scope = hasMore ? "（只查了前 " + chatCount + " 个，其余群未检查）" : "";
         if (targets.isEmpty()) {
-            return "机器人所在群 " + chatCount + " 个，但一个配置群都没填";
+            return "机器人所在群 " + chatCount + " 个" + scope + "，但一个配置群都没填";
         }
         if (missing.isEmpty()) {
-            return "机器人所在群 " + chatCount + " 个，配置的 " + targets.size() + " 个群都在";
+            return "机器人所在群 " + chatCount + " 个" + scope + "，配置的 " + targets.size() + " 个群都在";
         }
-        return "机器人所在群 " + chatCount + " 个，列表里没有：" + String.join("；", missing);
+        String hint = hasMore ? "（这些群可能在未检查的那部分里，可去 /test/chats 核对）" : "";
+        return "机器人所在群 " + chatCount + " 个" + scope + "，列表里没有："
+                + String.join("；", missing) + hint;
     }
 
     /**

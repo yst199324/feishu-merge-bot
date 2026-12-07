@@ -380,6 +380,24 @@ class SelfCheckServiceTest {
     }
 
     @Test
+    @DisplayName("群超过第一页时：报告写清只查了前 N 个，不把「没查到」当成配错")
+    void chatListTruncatedIsExplained() throws Exception {
+        FeishuProperties.MentionRule rule = new FeishuProperties.MentionRule();
+        rule.setPrefix("1998-web/");
+        rule.setChatId("oc_web");
+        feishuProps.setMentionRules(Collections.singletonList(rule));
+
+        when(messageService.chatProfile("oc_web")).thenReturn(healthyProbe(null));
+        when(messageService.listChats()).thenReturn(listChatRespWithMore(CHAT_ID));
+
+        Report report = service.run(false);
+
+        Result chats = find(report, "应用凭证、能列群");
+        assertTrue(chats.getDetail().contains("只查了前 1 个"), chats.getDetail());
+        assertTrue(chats.getDetail().contains("可能在未检查的那部分里"), chats.getDetail());
+    }
+
+    @Test
     @DisplayName("内部入口开着：通过")
     void internalEndpointOnIsPass() {
         SelfCheckService enabled = new SelfCheckService(yunxiao, yunxiaoProps, feishuProps, pollProps,
@@ -412,6 +430,14 @@ class SelfCheckServiceTest {
         body.setItems(chats);
         ListChatResp resp = new ListChatResp();
         resp.setData(body);
+        return resp;
+    }
+
+    /** 机器人所在群超过一页：hasMore=true，后面的群不在这一页里 */
+    private ListChatResp listChatRespWithMore(String... chatIds) {
+        ListChatResp resp = listChatResp(chatIds);
+        resp.getData().setHasMore(true);
+        resp.getData().setPageToken("next-page");
         return resp;
     }
 
