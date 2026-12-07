@@ -877,7 +877,9 @@ src/main/java/com/yiyu/mergebot/
 ├── feishu/
 │   ├── FeishuWsRunner.java       飞书长连接（连上之后挂住，不自己重连）
 │   ├── FeishuMessageService.java 查群成员、查操作人姓名（带缓存）、群探测
-│   ├── FeishuSender.java         发卡片、发群消息、发私聊
+│   ├── FeishuSender.java         发卡片、发群消息、发私聊（调用方直接用它发）
+│   ├── ChatProbe.java            群探测结果（群能不能访问、成员人数、样本成员）
+│   ├── UserNameDiagnosis.java    查姓名失败时的诊断结果（错误码 + 怎么修）
 │   ├── CardFactory.java          拼卡片：待审批卡、确认卡、结果卡、自检卡
 │   ├── CardJson.java             卡片用的 JSON/转义/时间/宽度截断工具
 │   ├── MentionResolver.java      把仓库路径换成该 @ 的人（按项目所在群取 open_id）

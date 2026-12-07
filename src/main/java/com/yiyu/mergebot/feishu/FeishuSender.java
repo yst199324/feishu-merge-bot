@@ -6,6 +6,7 @@ import com.lark.oapi.service.im.v1.model.CreateMessageReq;
 import com.lark.oapi.service.im.v1.model.CreateMessageReqBody;
 import com.lark.oapi.service.im.v1.model.CreateMessageResp;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.util.HashMap;
@@ -19,17 +20,18 @@ import java.util.Map;
  * 混在一个类里时，缓存字段和发送方法互相无关，读代码要在两套关注点之间来回跳。
  */
 @Slf4j
-class FeishuSender {
+@Component
+public class FeishuSender {
 
     private final Client client;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    FeishuSender(Client client) {
+    public FeishuSender(Client client) {
         this.client = client;
     }
 
     /** 发送交互卡片，返回 message_id。失败抛异常：卡片发不出去必须让调用方知道 */
-    String sendCard(String chatId, String cardJson) {
+    public String sendCard(String chatId, String cardJson) {
         try {
             CreateMessageReq req = CreateMessageReq.newBuilder()
                     .receiveIdType("chat_id")
@@ -56,7 +58,7 @@ class FeishuSender {
      * 一旦文本里有换行、反斜杠或制表符，拼出来就是非法 JSON，飞书直接拒收。
      * 令牌提醒那种多行消息必然带换行，所以这里改掉。
      */
-    void sendText(String chatId, String text) {
+    public void sendText(String chatId, String text) {
         try {
             CreateMessageReq req = CreateMessageReq.newBuilder()
                     .receiveIdType("chat_id")
@@ -83,7 +85,7 @@ class FeishuSender {
      * 失败的常见原因：应用可用范围不包含这个人、或对方从没和机器人建立过会话。
      * 这些都属于"换个方式也能拿到链接"，所以只记 warn 不抛异常。
      */
-    boolean sendTextToUser(String openId, String text) {
+    public boolean sendTextToUser(String openId, String text) {
         if (!StringUtils.hasText(openId) || !StringUtils.hasText(text)) {
             return false;
         }

@@ -86,7 +86,7 @@ public class SelfCheckService {
         Result headline = report.firstToFix();
         if (headline != null) {
             log.warn("自检有 {} 项必须修，最先要修的是 #{} {} —— {}",
-                    report.getCounts().get("fail"), headline.getNo(), headline.getTitle(),
+                    report.getCounts().getFail(), headline.getNo(), headline.getTitle(),
                     headline.getDetail());
         }
         return report;
@@ -118,7 +118,7 @@ public class SelfCheckService {
         if (first != null) {
             sb.append("最先要修：").append(first.getNo()).append(" ")
                     .append(first.getTitle()).append("\n\n");
-        } else if (report.getCounts().getOrDefault("warn", 0) > 0) {
+        } else if (report.getCounts().getWarn() > 0) {
             sb.append("没有必须修的项。标「待确认」的看一眼说明即可，不影响使用。\n\n");
         } else {
             sb.append("全部通过。\n\n");

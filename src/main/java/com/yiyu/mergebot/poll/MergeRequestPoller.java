@@ -3,7 +3,7 @@ package com.yiyu.mergebot.poll;
 import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.config.PollProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
-import com.yiyu.mergebot.feishu.FeishuMessageService;
+import com.yiyu.mergebot.feishu.FeishuSender;
 import com.yiyu.mergebot.feishu.ChatRouter;
 import com.yiyu.mergebot.yunxiao.CommitItem;
 import com.yiyu.mergebot.yunxiao.MrItem;
@@ -15,6 +15,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -45,7 +46,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public class MergeRequestPoller {
 
     private final YunxiaoClient yunxiao;
-    private final FeishuMessageService feishu;
+    private final FeishuSender sender;
     private final CardFactory cards;
     private final PollProperties poll;
     private final FeishuProperties feishuProps;
@@ -54,11 +55,11 @@ public class MergeRequestPoller {
     /** key = 仓库ID:合并请求编号，value = 上次发卡片时的内容指纹 */
     private final Map<String, String> lastSent = new ConcurrentHashMap<>();
 
-    public MergeRequestPoller(YunxiaoClient yunxiao, FeishuMessageService feishu,
+    public MergeRequestPoller(YunxiaoClient yunxiao, FeishuSender sender,
                               CardFactory cards, PollProperties poll, FeishuProperties feishuProps,
                               ChatRouter chatRouter) {
         this.yunxiao = yunxiao;
-        this.feishu = feishu;
+        this.sender = sender;
         this.cards = cards;
         this.poll = poll;
         this.feishuProps = feishuProps;
@@ -153,7 +154,7 @@ public class MergeRequestPoller {
                 }
                 String card = cards.approvalCard(repoName, repoId, item.getLocalId(), full, commits,
                         yunxiao.webUrlFor(repoName, item.getLocalId(), full), false, chatId);
-                String messageId = feishu.sendCard(chatId, card);
+                String messageId = sender.sendCard(chatId, card);
                 lastSent.put(key, fingerprint);
                 log.info("已推送合并请求卡片 repo={} mr={} 分支 {} -> {} 群={} messageId={}",
                         repoName, item.getLocalId(), full.getSourceBranch(),
@@ -184,7 +185,15 @@ public class MergeRequestPoller {
     }
 
     /** 给 TestController 用：看看现在记录了哪些已经发过的 */
-    public Map<String, String> snapshot() {
-        return new ConcurrentHashMap<>(lastSent);
+    public List<SentCardRecord> snapshot() {
+        List<SentCardRecord> list = new ArrayList<>();
+        for (Map.Entry<String, String> e : lastSent.entrySet()) {
+            // 内部键是 "repoId:mrId"，这里拆成两个字段，调用方不用再自己切
+            int sep = e.getKey().indexOf(':');
+            String repoId = sep > 0 ? e.getKey().substring(0, sep) : e.getKey();
+            String localId = sep > 0 ? e.getKey().substring(sep + 1) : "";
+            list.add(new SentCardRecord(repoId, localId, e.getValue()));
+        }
+        return list;
     }
 }

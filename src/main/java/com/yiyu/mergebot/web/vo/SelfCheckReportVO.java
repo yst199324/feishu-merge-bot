@@ -5,7 +5,6 @@ import lombok.Data;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 自检报告的对外结构。
@@ -22,20 +21,40 @@ public class SelfCheckReportVO {
 
     private String time;
     private String summary;
-    private Map<String, Integer> counts;
+    private CountsVO counts;
     private List<GroupVO> groups;
 
     public static SelfCheckReportVO from(SelfCheckReport report) {
         SelfCheckReportVO vo = new SelfCheckReportVO();
         vo.time = report.getTime();
         vo.summary = report.getSummary();
-        vo.counts = report.getCounts();
+        vo.counts = CountsVO.from(report.getCounts());
         List<GroupVO> groupVOs = new ArrayList<>();
         for (SelfCheckReport.Group group : report.getGroups()) {
             groupVOs.add(GroupVO.from(group));
         }
         vo.groups = groupVOs;
         return vo;
+    }
+
+    /** 四项计数。字段名和原 Map 的键完全一致，接口结构不变 */
+    @Data
+    public static class CountsVO {
+        private int total;
+        private int pass;
+        private int warn;
+        private int fail;
+        private int skip;
+
+        static CountsVO from(SelfCheckReport.Counts counts) {
+            CountsVO vo = new CountsVO();
+            vo.total = counts.getTotal();
+            vo.pass = counts.getPass();
+            vo.warn = counts.getWarn();
+            vo.fail = counts.getFail();
+            vo.skip = counts.getSkip();
+            return vo;
+        }
     }
 
     @Data

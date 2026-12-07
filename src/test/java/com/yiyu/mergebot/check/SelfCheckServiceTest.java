@@ -9,8 +9,9 @@ import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.config.PollProperties;
 import com.yiyu.mergebot.config.YunxiaoProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
+import com.yiyu.mergebot.feishu.ChatProbe;
 import com.yiyu.mergebot.feishu.FeishuMessageService;
-import com.yiyu.mergebot.feishu.FeishuMessageService.ChatProbe;
+import com.yiyu.mergebot.feishu.FeishuSender;
 import com.yiyu.mergebot.feishu.FeishuWsRunner;
 import com.yiyu.mergebot.feishu.UserNameDiagnosis;
 import com.yiyu.mergebot.support.WebhookDebugStore;
@@ -58,6 +59,7 @@ class SelfCheckServiceTest {
     private FeishuProperties feishuProps;
     private PollProperties pollProps;
     private FeishuMessageService messageService;
+    private FeishuSender sender;
     private FeishuWsRunner wsRunner;
     private WebhookDebugStore debugStore;
     private SelfCheckService service;
@@ -66,6 +68,8 @@ class SelfCheckServiceTest {
     void setUp() throws Exception {
         yunxiao = mock(YunxiaoClient.class);
         messageService = mock(FeishuMessageService.class);
+        sender = mock(FeishuSender.class);
+        when(sender.sendCard(anyString(), anyString())).thenReturn("om_selfcheck");
         wsRunner = mock(FeishuWsRunner.class);
         debugStore = new WebhookDebugStore();
 
@@ -96,7 +100,7 @@ class SelfCheckServiceTest {
         return new SelfCheckService(
                 new ConfigCheck(yunxiaoProps, feishuProps, pollProps, internalEndpointEnabled),
                 new YunxiaoCheck(yunxiao, yunxiaoProps, pollProps),
-                new FeishuCheck(messageService, wsRunner, feishuProps, new CardFactory()),
+                new FeishuCheck(messageService, sender, wsRunner, feishuProps, new CardFactory()),
                 new RuntimeCheck(port, "", debugStore));
     }
 
@@ -105,7 +109,7 @@ class SelfCheckServiceTest {
     void allGood() {
         SelfCheckReport report = service.run(false);
 
-        assertEquals(0, report.getCounts().get("fail"), "不该有 FAIL：" + service.render(report));
+        assertEquals(0, report.getCounts().getFail(), "不该有 FAIL：" + service.render(report));
         assertEquals(4, report.getGroups().size());
         assertNotNull(report.getSummary());
     }
@@ -214,11 +218,11 @@ class SelfCheckServiceTest {
     @DisplayName("默认发卡片；card=false 时一张都不发")
     void sendCardSwitch() {
         service.run(true);
-        verify(messageService, times(1)).sendCard(eq(CHAT_ID), anyString());
+        verify(sender, times(1)).sendCard(eq(CHAT_ID), anyString());
 
         service.run(false);
         // 仍然是 1 次，第二次没发
-        verify(messageService, times(1)).sendCard(eq(CHAT_ID), anyString());
+        verify(sender, times(1)).sendCard(eq(CHAT_ID), anyString());
     }
 
     @Test
@@ -232,7 +236,7 @@ class SelfCheckServiceTest {
         SelfCheckReport report = service.run(false);
 
         assertEquals(4, report.getGroups().size());
-        assertTrue(report.getCounts().get("fail") > 0);
+        assertTrue(report.getCounts().getFail() > 0);
         assertTrue(service.render(report).contains("最先要修"));
     }
 
@@ -242,7 +246,7 @@ class SelfCheckServiceTest {
         String text = service.render(service.run(false));
 
         assertFalse(text.contains(TOKEN), "令牌不该被原样打印");
-        verify(messageService, never()).sendCard(anyString(), anyString());
+        verify(sender, never()).sendCard(anyString(), anyString());
     }
 
     @Test
@@ -287,7 +291,7 @@ class SelfCheckServiceTest {
         String text = service.render(report);
 
         // 默认场景下写权限、最近一次推送都是「待确认」，但没有任何 FAIL
-        assertEquals(0, report.getCounts().get("fail"));
+        assertEquals(0, report.getCounts().getFail());
         assertFalse(text.contains("最先要修"), text);
         assertTrue(text.contains("没有必须修的项"), text);
     }
@@ -299,7 +303,7 @@ class SelfCheckServiceTest {
 
         service.run(true);
 
-        verify(messageService).sendCard(eq(CHAT_ID), card.capture());
+        verify(sender).sendCard(eq(CHAT_ID), card.capture());
         String json = card.getValue();
         // 1.0 结构是顶层 elements，2.0 是 body.elements。这里必须是后者，
         // 否则飞书收紧 1.0 时会出现"业务卡正常、自检卡发不出去"

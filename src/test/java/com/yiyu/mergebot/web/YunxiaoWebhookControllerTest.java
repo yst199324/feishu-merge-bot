@@ -3,7 +3,7 @@ package com.yiyu.mergebot.web;
 import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.config.YunxiaoProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
-import com.yiyu.mergebot.feishu.FeishuMessageService;
+import com.yiyu.mergebot.feishu.FeishuSender;
 import com.yiyu.mergebot.support.IdempotentStore;
 import com.yiyu.mergebot.support.WebhookDebugStore;
 import com.yiyu.mergebot.support.WebhookGuard;
@@ -45,7 +45,7 @@ class YunxiaoWebhookControllerTest {
     private static final String TOKEN = "mrb-test";
     private static final String DELIVERY = "83fd7702-a9d1-46ca-9c05-058bcb084b89";
 
-    private FeishuMessageService messageService;
+    private FeishuSender sender;
     private WebhookDispatchService dispatchService;
     private WebhookGuard guard;
     private YunxiaoWebhookController controller;
@@ -69,11 +69,11 @@ class YunxiaoWebhookControllerTest {
                 any(), anyString(), anyBoolean(), org.mockito.ArgumentMatchers.nullable(String.class)))
                 .thenReturn("{}");
 
-        messageService = mock(FeishuMessageService.class);
-        when(messageService.sendCard(anyString(), anyString())).thenReturn("om_test");
+        sender = mock(FeishuSender.class);
+        when(sender.sendCard(anyString(), anyString())).thenReturn("om_test");
 
         // 业务逻辑已经搬到共用服务里，两个入口（云效直连 / 监听服务转发）共用同一份
-        dispatchService = new WebhookDispatchService(feishuProps, client, cardFactory, messageService,
+        dispatchService = new WebhookDispatchService(feishuProps, client, cardFactory, sender,
                 new IdempotentStore());
         // 配置文件里的默认值就是 true，测试环境不走 Spring 容器，手动置上
         ReflectionTestUtils.setField(dispatchService, "usePayloadCommit", true);
@@ -103,7 +103,7 @@ class YunxiaoWebhookControllerTest {
         controller.onEvent(payload("open"), headers(DELIVERY));
         controller.onEvent(payload("open"), headers(DELIVERY));
 
-        verify(messageService, times(1)).sendCard(anyString(), anyString());
+        verify(sender, times(1)).sendCard(anyString(), anyString());
     }
 
     @Test
@@ -112,7 +112,7 @@ class YunxiaoWebhookControllerTest {
         controller.onEvent(payload("reopen"), headers("delivery-1"));
         controller.onEvent(payload("reopen"), headers("delivery-2"));
 
-        verify(messageService, times(2)).sendCard(anyString(), anyString());
+        verify(sender, times(2)).sendCard(anyString(), anyString());
     }
 
     @Test
@@ -121,31 +121,31 @@ class YunxiaoWebhookControllerTest {
         ResponseEntity<String> resp = controller.onEvent(payload("open"), headers(null));
 
         assertEquals(HttpStatus.BAD_REQUEST, resp.getStatusCode());
-        verify(messageService, times(0)).sendCard(anyString(), anyString());
+        verify(sender, times(0)).sendCard(anyString(), anyString());
     }
 
     @Test
     @DisplayName("关闭事件不发卡，也不占用投递编号")
     void closeIgnoredAndDoesNotOccupyDelivery() {
         controller.onEvent(payload("close"), headers(DELIVERY));
-        verify(messageService, times(0)).sendCard(anyString(), anyString());
+        verify(sender, times(0)).sendCard(anyString(), anyString());
 
         // 同一条投递编号如果被 close 登记过，这里就发不出去了
         controller.onEvent(payload("open"), headers(DELIVERY));
-        verify(messageService, times(1)).sendCard(anyString(), anyString());
+        verify(sender, times(1)).sendCard(anyString(), anyString());
     }
 
     @Test
     @DisplayName("发卡失败要撤销登记，否则云效后台点「重新投递」也会被当成重复挡掉")
     void sendFailureAllowsRedelivery() {
-        when(messageService.sendCard(anyString(), anyString()))
+        when(sender.sendCard(anyString(), anyString()))
                 .thenThrow(new RuntimeException("飞书接口超时"))
                 .thenReturn("om_ok");
 
         controller.onEvent(payload("open"), headers(DELIVERY));
         controller.onEvent(payload("open"), headers(DELIVERY));
 
-        verify(messageService, times(2)).sendCard(anyString(), anyString());
+        verify(sender, times(2)).sendCard(anyString(), anyString());
     }
 
     @Test
@@ -157,7 +157,7 @@ class YunxiaoWebhookControllerTest {
         // 缺头说明代理把请求头吃了，这是链路故障。按"这个事件本来也不发卡"放行 200，
         // 等于让故障在配置验证阶段看起来一切正常，等真实合并请求来了才暴露。
         assertEquals(HttpStatus.BAD_REQUEST, resp.getStatusCode());
-        verify(messageService, times(0)).sendCard(anyString(), anyString());
+        verify(sender, times(0)).sendCard(anyString(), anyString());
     }
 
     @Test
@@ -167,7 +167,7 @@ class YunxiaoWebhookControllerTest {
                 "{\"object_kind\":\"push\",\"ref\":\"refs/heads/master\"}", headers(DELIVERY));
 
         assertEquals(HttpStatus.OK, resp.getStatusCode());
-        verify(messageService, times(0)).sendCard(anyString(), anyString());
+        verify(sender, times(0)).sendCard(anyString(), anyString());
     }
 
     @Test
@@ -176,7 +176,7 @@ class YunxiaoWebhookControllerTest {
         ResponseEntity<String> resp = controller.onEvent(payload("close"), headers(null));
 
         assertEquals(HttpStatus.BAD_REQUEST, resp.getStatusCode());
-        verify(messageService, times(0)).sendCard(anyString(), anyString());
+        verify(sender, times(0)).sendCard(anyString(), anyString());
     }
 
     @Test
@@ -189,7 +189,7 @@ class YunxiaoWebhookControllerTest {
         DispatchResult result = dispatchService.dispatch(payload("open"), null);
 
         assertEquals(DispatchResult.Outcome.PERMANENT_FAIL, result.getOutcome());
-        verify(messageService, times(0)).sendCard(anyString(), anyString());
+        verify(sender, times(0)).sendCard(anyString(), anyString());
     }
 
     /** 只保留判断要用到的字段，跟真实报文结构一致（新版：local_id + target_project_id） */

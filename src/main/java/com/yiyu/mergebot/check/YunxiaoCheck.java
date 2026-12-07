@@ -52,20 +52,35 @@ class YunxiaoCheck {
         }
 
         // 01 令牌 + 读代码库权限，一次调用同时验证两件事
-        boolean canReadRepo = false;
+        boolean canReadRepo = checkTokenAndRepoRead(items);
+
+        LinkedHashSet<String> repoIds = configuredRepoIds();
+        // 02 读合并请求权限。没有配置仓库时跳过，不硬凑一个结论
+        checkOpenRequests(items, canReadRepo, repoIds);
+        // 03 配置里的每个仓库编号是否真实存在
+        items.add(repoIdsItem(canReadRepo, repoIds));
+        // 04 写权限：确实没法自动验，明说
+        items.add(writePermissionResult());
+        return items;
+    }
+
+    /** @return 令牌能不能读代码库。后面的几项都靠它决定"继续测"还是"跳过" */
+    private boolean checkTokenAndRepoRead(List<Result> items) {
         try {
             List<RepoItem> repos = yunxiao.listRepositories("");
-            canReadRepo = true;
             items.add(pass("令牌有效、能读代码库", "看到 " + repos.size() + " 个代码库"));
+            return true;
         } catch (YunxiaoException e) {
             items.add(tokenFailure(e));
+            return false;
         } catch (Exception e) {
             items.add(fail("令牌有效、能读代码库", e.getMessage(),
                     "先确认服务器能访问 " + yunxiaoProps.getDomain() + "（防火墙、DNS）"));
+            return false;
         }
+    }
 
-        // 02 读合并请求权限。没有配置仓库时跳过，不硬凑一个结论
-        LinkedHashSet<String> repoIds = configuredRepoIds();
+    private void checkOpenRequests(List<Result> items, boolean canReadRepo, LinkedHashSet<String> repoIds) {
         if (!canReadRepo) {
             items.add(skip("能读合并请求", "上一步没通过，不再重复等超时"));
         } else if (repoIds.isEmpty()) {
@@ -83,24 +98,24 @@ class YunxiaoCheck {
                 items.add(repoFailure("能读合并请求", repoId, e));
             }
         }
+    }
 
-        // 03 配置里的每个仓库编号是否真实存在
+    private Result repoIdsItem(boolean canReadRepo, LinkedHashSet<String> repoIds) {
         if (repoIds.isEmpty()) {
-            items.add(skip("仓库编号有效", "没配仓库编号，跳过"));
-        } else if (!canReadRepo) {
-            items.add(skip("仓库编号有效", "上一步没通过，跳过"));
-        } else {
-            items.add(checkRepoIds(repoIds));
+            return skip("仓库编号有效", "没配仓库编号，跳过");
         }
+        if (!canReadRepo) {
+            return skip("仓库编号有效", "上一步没通过，跳过");
+        }
+        return checkRepoIds(repoIds);
+    }
 
-        // 04 写权限：确实没法自动验，明说
-        items.add(warn("合并 / 关闭的写权限", "这个没法自动验证 —— 只有真合一次才知道，"
+    private Result writePermissionResult() {
+        return warn("合并 / 关闭的写权限", "这个没法自动验证 —— 只有真合一次才知道，"
                         + "我不会为了凑一个「全通过」去动你的仓库",
                 "找个测试仓库、随便开一个合并请求，在飞书卡片上点一次「合并」。"
                         + "报 403 说明令牌少了「合并请求 读+写」里的写权限，"
-                        + "去云效 → 头像 → 个人设置 → 个人访问令牌 → 编辑该令牌补上（令牌值不变，不用重启）"));
-
-        return items;
+                        + "去云效 → 头像 → 个人设置 → 个人访问令牌 → 编辑该令牌补上（令牌值不变，不用重启）");
     }
 
     /**

@@ -58,6 +58,7 @@ class CardActionHandlerTest {
     private CardFactory cardFactory;
     private YunxiaoClient yunxiao;
     private FeishuMessageService messageService;
+    private FeishuSender sender;
     private AuditLog auditLog;
     private CardActionHandler handler;
 
@@ -71,6 +72,7 @@ class CardActionHandlerTest {
         cardFactory = mock(CardFactory.class);
         yunxiao = mock(YunxiaoClient.class);
         messageService = mock(FeishuMessageService.class);
+        sender = mock(FeishuSender.class);
         auditLog = mock(AuditLog.class);
 
         // 结果卡随便返回一个能解析的 JSON；本例只关心"有没有 setCard"
@@ -80,7 +82,7 @@ class CardActionHandlerTest {
                 .thenReturn("{}");
 
         // 手工装配：幂等、锁、路由都用真实对象，贴近线上行为
-        handler = new CardActionHandler(props, cardFactory, yunxiao, messageService,
+        handler = new CardActionHandler(props, cardFactory, yunxiao, messageService, sender,
                 new IdempotentStore(), new MrLocks(), auditLog,
                 new ChatRouter(props, new MentionResolver(props)));
     }

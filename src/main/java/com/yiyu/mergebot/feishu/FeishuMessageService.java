@@ -19,7 +19,6 @@ import com.lark.oapi.service.im.v1.model.ListChatResp;
 import com.lark.oapi.service.im.v1.model.ListMember;
 import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.support.Texts;
-import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
@@ -67,9 +66,6 @@ public class FeishuMessageService {
     private final FeishuProperties props;
     private final ObjectMapper mapper = new ObjectMapper();
 
-    /** 发送统一走它；本类只保留转发方法，调用方不用改 */
-    private final FeishuSender sender;
-
     /**
      * open_id -> 姓名。
      *
@@ -113,7 +109,6 @@ public class FeishuMessageService {
     public FeishuMessageService(Client client, FeishuProperties props) {
         this.client = client;
         this.props = props;
-        this.sender = new FeishuSender(client);
         this.nameCache = CacheBuilder.newBuilder()
                 .maximumSize(NAME_CACHE_MAX_SIZE)
                 .refreshAfterWrite(NAME_CACHE_TTL_MINUTES, TimeUnit.MINUTES)
@@ -128,21 +123,6 @@ public class FeishuMessageService {
                         return name;
                     }
                 });
-    }
-
-    /** 发送交互卡片，返回 message_id。实现见 {@link FeishuSender} */
-    public String sendCard(String chatId, String cardJson) {
-        return sender.sendCard(chatId, cardJson);
-    }
-
-    /** 发纯文本到群。实现见 {@link FeishuSender} */
-    public void sendText(String chatId, String text) {
-        sender.sendText(chatId, text);
-    }
-
-    /** 私聊发纯文本，返回是否成功。实现见 {@link FeishuSender} */
-    public boolean sendTextToUser(String openId, String text) {
-        return sender.sendTextToUser(openId, text);
     }
 
     /**
@@ -401,73 +381,90 @@ public class FeishuMessageService {
         //   - 一次点击最多触发一次全量拉取，几十秒才可能有一次，对接口毫无压力；
         //   - 退群的人最多在缓存有效期（300 秒）内还能点，这个可以接受。
         // 加限流换不来什么，反而会让"刚进群的人第一次点击"被上一次刷新挡住而误拒。
+        try {
+            memberCache.put(chatId, fetchMembers(chatId, now));
+        } catch (Exception e) {
+            keepOldMembers(chatId, cached, now, e);
+        }
+    }
+
+    /**
+     * 翻页拉全量成员，冻结成一份快照。
+     *
+     * 失败直接往外抛：要不要沿用旧名单、要不要给重试窗口，是调用方的决定，
+     * 这个方法只负责"拉"这一件事。
+     */
+    private MemberSnapshot fetchMembers(String chatId, long now) throws Exception {
         Set<String> ids = new HashSet<>();
         Map<String, List<String>> names = new HashMap<>();
         String pageToken = null;
-        try {
-            for (int page = 0; page < MAX_MEMBER_PAGES; page++) {
-                GetChatMembersReq.Builder builder = GetChatMembersReq.newBuilder()
-                        .chatId(chatId)
-                        .memberIdType("open_id")
-                        .pageSize(PAGE_SIZE);
-                if (StringUtils.hasText(pageToken)) {
-                    builder.pageToken(pageToken);
-                }
-                GetChatMembersResp resp = client.im().chatMembers().get(builder.build());
-                if (!resp.success() || resp.getData() == null) {
-                    throw new IllegalStateException("code=" + resp.getCode() + " msg=" + resp.getMsg());
-                }
-                ListMember[] items = resp.getData().getItems();
-                if (items != null) {
-                    for (ListMember item : items) {
-                        if (item == null || !StringUtils.hasText(item.getMemberId())) {
-                            continue;
+        for (int page = 0; page < MAX_MEMBER_PAGES; page++) {
+            GetChatMembersReq.Builder builder = GetChatMembersReq.newBuilder()
+                    .chatId(chatId)
+                    .memberIdType("open_id")
+                    .pageSize(PAGE_SIZE);
+            if (StringUtils.hasText(pageToken)) {
+                builder.pageToken(pageToken);
+            }
+            GetChatMembersResp resp = client.im().chatMembers().get(builder.build());
+            if (!resp.success() || resp.getData() == null) {
+                throw new IllegalStateException("code=" + resp.getCode() + " msg=" + resp.getMsg());
+            }
+            ListMember[] items = resp.getData().getItems();
+            if (items != null) {
+                for (ListMember item : items) {
+                    if (item == null || !StringUtils.hasText(item.getMemberId())) {
+                        continue;
+                    }
+                    ids.add(item.getMemberId());
+                    String name = item.getName();
+                    if (StringUtils.hasText(name)) {
+                        List<String> sameName = names.get(name.trim());
+                        if (sameName == null) {
+                            sameName = new ArrayList<>();
+                            names.put(name.trim(), sameName);
                         }
-                        ids.add(item.getMemberId());
-                        String name = item.getName();
-                        if (StringUtils.hasText(name)) {
-                            List<String> sameName = names.get(name.trim());
-                            if (sameName == null) {
-                                sameName = new ArrayList<>();
-                                names.put(name.trim(), sameName);
-                            }
-                            // 同名的人都记下来，配置里写一个名字时全部 @
-                            sameName.add(item.getMemberId());
-                        }
+                        // 同名的人都记下来，配置里写一个名字时全部 @
+                        sameName.add(item.getMemberId());
                     }
                 }
-                if (!Boolean.TRUE.equals(resp.getData().getHasMore())) {
-                    break;
-                }
-                pageToken = resp.getData().getPageToken();
-                if (!StringUtils.hasText(pageToken)) {
-                    break;
-                }
             }
-            int ttl = props.getGroupMemberCacheSeconds();
-            // 值也包成不可变：openIdsByName 会把列表直接给调用方，避免有人误改缓存
-            Map<String, List<String>> frozenNames = new HashMap<>();
-            for (Map.Entry<String, List<String>> e : names.entrySet()) {
-                frozenNames.put(e.getKey(), Collections.unmodifiableList(e.getValue()));
+            if (!Boolean.TRUE.equals(resp.getData().getHasMore())) {
+                break;
             }
-            memberCache.put(chatId, new MemberSnapshot(
-                    Collections.unmodifiableSet(ids),
-                    Collections.unmodifiableMap(frozenNames),
-                    now + Math.max(ttl, 0) * 1000L));
-            log.info("群成员已刷新，共 {} 人，缓存 {} 秒 chatId={}", ids.size(), ttl, chatId);
-        } catch (Exception e) {
-            // 成功过的群：保留旧名单继续用，不因为一次接口抖动就把过期时间清零、导致每次点击重拉 5 页。
-            // 从没成功过的群：旧名单是空的，给 now 让下次点击立刻重试，不能拿空名单一直拒人。
-            // 注意不能直接沿用 cached.expireAt：本次往往正是因为它过期才来刷新的，那个时刻已经过去，
-            // 沿用等于没改。所以取"原过期时间"和"现在起宽限 30 秒"里更晚的那个。
-            int oldSize = cached == null ? 0 : cached.ids.size();
-            log.warn("拉群成员列表失败，沿用上次结果（{} 人）chatId={}: {}", oldSize, chatId, e.getMessage());
-            Set<String> oldIds = cached == null ? Collections.emptySet() : cached.ids;
-            Map<String, List<String>> oldNames = cached == null ? Collections.emptyMap() : cached.names;
-            long nextRetry = cached == null ? now
-                    : Math.max(cached.expireAt, now + MEMBER_FAILURE_RETRY_MS);
-            memberCache.put(chatId, new MemberSnapshot(oldIds, oldNames, nextRetry));
+            pageToken = resp.getData().getPageToken();
+            if (!StringUtils.hasText(pageToken)) {
+                break;
+            }
         }
+        int ttl = props.getGroupMemberCacheSeconds();
+        // 值也包成不可变：openIdsByName 会把列表直接给调用方，避免有人误改缓存
+        Map<String, List<String>> frozenNames = new HashMap<>();
+        for (Map.Entry<String, List<String>> e : names.entrySet()) {
+            frozenNames.put(e.getKey(), Collections.unmodifiableList(e.getValue()));
+        }
+        log.info("群成员已刷新，共 {} 人，缓存 {} 秒 chatId={}", ids.size(), ttl, chatId);
+        return new MemberSnapshot(Collections.unmodifiableSet(ids),
+                Collections.unmodifiableMap(frozenNames), now + Math.max(ttl, 0) * 1000L);
+    }
+
+    /**
+     * 拉取失败时的降级。
+     *
+     * 成功过的群：保留旧名单继续用，不因为一次接口抖动就把过期时间清零、
+     * 导致每次点击重拉 5 页。
+     * 从没成功过的群：旧名单是空的，给 now 让下次点击立刻重试，不能拿空名单一直拒人。
+     * 注意不能直接沿用 cached.expireAt：本次往往正是因为它过期才来刷新的，那个时刻已经过去，
+     * 沿用等于没改。所以取"原过期时间"和"现在起宽限 30 秒"里更晚的那个。
+     */
+    private void keepOldMembers(String chatId, MemberSnapshot cached, long now, Exception e) {
+        int oldSize = cached == null ? 0 : cached.ids.size();
+        log.warn("拉群成员列表失败，沿用上次结果（{} 人）chatId={}: {}", oldSize, chatId, e.getMessage());
+        Set<String> oldIds = cached == null ? Collections.emptySet() : cached.ids;
+        Map<String, List<String>> oldNames = cached == null ? Collections.emptyMap() : cached.names;
+        long nextRetry = cached == null ? now
+                : Math.max(cached.expireAt, now + MEMBER_FAILURE_RETRY_MS);
+        memberCache.put(chatId, new MemberSnapshot(oldIds, oldNames, nextRetry));
     }
 
     /**
@@ -537,21 +534,4 @@ public class FeishuMessageService {
         return null;
     }
 
-    /**
-     * 群探测结果，供自检使用。
-     */
-    @Data
-    public static class ChatProbe {
-        private boolean chatOk;
-        private String chatName;
-        private int chatErrorCode;
-        private String chatErrorMsg;
-        private boolean membersOk;
-        /** 群成员总人数，飞书没返回时是 null */
-        private Integer memberTotal;
-        /** 用来试通讯录接口的样本成员；群里只有机器人时为 null */
-        private String sampleOpenId;
-        private int membersErrorCode;
-        private String membersErrorMsg;
-    }
 }

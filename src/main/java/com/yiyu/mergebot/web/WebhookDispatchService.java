@@ -4,7 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
-import com.yiyu.mergebot.feishu.FeishuMessageService;
+import com.yiyu.mergebot.feishu.FeishuSender;
 import com.yiyu.mergebot.feishu.ChatRouter;
 import com.yiyu.mergebot.feishu.MentionResolver;
 import com.yiyu.mergebot.support.IdempotentStore;
@@ -57,7 +57,7 @@ public class WebhookDispatchService {
     private final FeishuProperties feishuProps;
     private final YunxiaoClient yunxiaoClient;
     private final CardFactory cardFactory;
-    private final FeishuMessageService messageService;
+    private final FeishuSender sender;
     private final IdempotentStore idempotent;
     private final ChatRouter chatRouter;
     private final ObjectMapper mapper = new ObjectMapper();
@@ -76,9 +76,9 @@ public class WebhookDispatchService {
     public WebhookDispatchService(FeishuProperties feishuProps,
                                   YunxiaoClient yunxiaoClient,
                                   CardFactory cardFactory,
-                                  FeishuMessageService messageService,
+                                  FeishuSender sender,
                                   IdempotentStore idempotent) {
-        this(feishuProps, yunxiaoClient, cardFactory, messageService, idempotent,
+        this(feishuProps, yunxiaoClient, cardFactory, sender, idempotent,
                 new ChatRouter(feishuProps, new MentionResolver(feishuProps)));
     }
 
@@ -86,13 +86,13 @@ public class WebhookDispatchService {
     public WebhookDispatchService(FeishuProperties feishuProps,
                                   YunxiaoClient yunxiaoClient,
                                   CardFactory cardFactory,
-                                  FeishuMessageService messageService,
+                                  FeishuSender sender,
                                   IdempotentStore idempotent,
                                   ChatRouter chatRouter) {
         this.feishuProps = feishuProps;
         this.yunxiaoClient = yunxiaoClient;
         this.cardFactory = cardFactory;
-        this.messageService = messageService;
+        this.sender = sender;
         this.idempotent = idempotent;
         this.chatRouter = chatRouter;
     }
@@ -332,7 +332,7 @@ public class WebhookDispatchService {
         String webUrl = webUrlOf(attrs, repoName, localId, mr);
         String card = cardFactory.approvalCard(repoName, repoId, localId, mr, commits,
                 webUrl, latestOnly, chatId);
-        String messageId = messageService.sendCard(chatId, card);
+        String messageId = sender.sendCard(chatId, card);
         log.info("已推送审批卡片 repo={} mr={} 投递={} 提交数={} 来源={} 群={} messageId={}",
                 repoId, localId, deliveryId, commits.size(),
                 latestOnly ? "报文 last_commit" : "比较分支接口", chatId, messageId);

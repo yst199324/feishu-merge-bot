@@ -55,6 +55,7 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
     private final CardFactory cardFactory;
     private final YunxiaoClient yunxiao;
     private final FeishuMessageService messageService;
+    private final FeishuSender sender;
     private final IdempotentStore idempotent;
     private final MrLocks mrLocks;
     private final AuditLog auditLog;
@@ -119,6 +120,7 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
                              CardFactory cardFactory,
                              YunxiaoClient yunxiao,
                              FeishuMessageService messageService,
+                             FeishuSender sender,
                              IdempotentStore idempotent,
                              MrLocks mrLocks,
                              AuditLog auditLog,
@@ -127,6 +129,7 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
         this.cardFactory = cardFactory;
         this.yunxiao = yunxiao;
         this.messageService = messageService;
+        this.sender = sender;
         this.idempotent = idempotent;
         this.mrLocks = mrLocks;
         this.auditLog = auditLog;
@@ -324,7 +327,7 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
             resp.setToast(toast("warning", "这张卡片上没有链接，去云效里打开吧"));
             return resp;
         }
-        if (!messageService.sendTextToUser(openId, url)) {
+        if (!sender.sendTextToUser(openId, url)) {
             audit.stepFail("复制链接", "私聊发文本失败 openId=" + tail6(openId));
             auditLog.write(audit.result("失败", "私聊发链接失败：机器人可能发不了这个人的私聊"));
             resp.setToast(toast("error", "私聊发送失败，可先点左边按钮打开，再从浏览器地址栏复制"));
@@ -833,7 +836,7 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
                 + "刚才有人点「合并」或「拒绝」时被云效拒绝：令牌本身有效，但缺少接口权限，操作没有执行。\n\n"
                 + "处理：编辑这个令牌，勾上「代码仓库 → 只读」和「合并请求 → 读 + 写」。\n"
                 + "保存即可，令牌值不变，不用改配置也不用重启。";
-        messageService.sendText(chatId, text);
+        sender.sendText(chatId, text);
         audit.step("令牌提醒", "已往群里发处理步骤（" + (expired ? "401 失效" : "403 缺权限") + "）");
     }
 

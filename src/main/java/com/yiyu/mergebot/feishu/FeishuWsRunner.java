@@ -72,8 +72,12 @@ public class FeishuWsRunner implements ApplicationRunner, DisposableBean {
 
     @Override
     public void run(ApplicationArguments args) {
-        EventDispatcher dispatcher = EventDispatcher.newBuilder("", "")
-                // 长连接模式下这两个参数保持空字符串
+        startConnectionThread(buildDispatcher());
+    }
+
+    /** 注册事件处理器。长连接模式下 newBuilder 的两个参数保持空字符串 */
+    private EventDispatcher buildDispatcher() {
+        return EventDispatcher.newBuilder("", "")
                 .onP2CardActionTrigger(cardActionHandler)
                 // 「用户进入机器人会话」本服务用不到（内部群没人走单聊入口），
                 // 但开发者后台可能还订阅着。不注册处理器时 SDK 会抛
@@ -93,9 +97,15 @@ public class FeishuWsRunner implements ApplicationRunner, DisposableBean {
                             }
                         })
                 .build();
+    }
 
-        // 握手阶段（取连接地址 + 建 WebSocket）是阻塞的，所以放独立线程，
-        // 不然会把 Spring 启动流程卡住。
+    /**
+     * 起一条非守护线程维持长连接。
+     *
+     * 握手阶段（取连接地址 + 建 WebSocket）是阻塞的，所以不能用启动线程跑，
+     * 不然会把 Spring 启动流程卡住。
+     */
+    private void startConnectionThread(EventDispatcher dispatcher) {
         Thread thread = new Thread(() -> {
             long backoffMs = 5000L;
 
@@ -122,17 +132,7 @@ public class FeishuWsRunner implements ApplicationRunner, DisposableBean {
                 } catch (Throwable e) {
                     // 连不上、或用着用着断了都会走到这里，自检据此报"按钮点不动"
                     connected = false;
-                    String msg = e.getMessage() == null ? e.toString() : e.getMessage();
-                    if (isConnectionLimited(msg)) {
-                        // 这条错误堆栈对排查没帮助，只打一句人能看懂的话 + 该去查什么
-                        log.error("飞书长连接被拒：同一应用连接数超限（1000040350）。"
-                                + "飞书规定每个应用最多 50 个长连接。本服务正常只占 1 条，所以按这个顺序查："
-                                + "① 跑的是不是修过的版本（旧版有个 bug 会每 5 秒新建一条连接、旧的不断开，"
-                                + "十几分钟就能撞满）；② ps -ef | grep java 看有没有别的实例或残留进程"
-                                + "连着同一个 app-id。{} 秒后重试", backoffMs / 1000);
-                    } else {
-                        log.error("飞书长连接异常，{} 秒后重试：{}", backoffMs / 1000, msg, e);
-                    }
+                    logConnectFailure(e, backoffMs);
                     try {
                         Thread.sleep(backoffMs);
                     } catch (InterruptedException ie) {
@@ -145,6 +145,20 @@ public class FeishuWsRunner implements ApplicationRunner, DisposableBean {
         thread.setDaemon(false);
         wsThread = thread;
         thread.start();
+    }
+
+    /** 连接失败的日志。连接数超限那条对排查没帮助，换成一句人能看懂的话 + 该去查什么 */
+    private void logConnectFailure(Throwable e, long backoffMs) {
+        String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+        if (isConnectionLimited(msg)) {
+            log.error("飞书长连接被拒：同一应用连接数超限（1000040350）。"
+                    + "飞书规定每个应用最多 50 个长连接。本服务正常只占 1 条，所以按这个顺序查："
+                    + "① 跑的是不是修过的版本（旧版有个 bug 会每 5 秒新建一条连接、旧的不断开，"
+                    + "十几分钟就能撞满）；② ps -ef | grep java 看有没有别的实例或残留进程"
+                    + "连着同一个 app-id。{} 秒后重试", backoffMs / 1000);
+        } else {
+            log.error("飞书长连接异常，{} 秒后重试：{}", backoffMs / 1000, msg, e);
+        }
     }
 
     /**

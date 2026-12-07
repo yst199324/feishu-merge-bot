@@ -3,7 +3,7 @@ package com.yiyu.mergebot.web;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
-import com.yiyu.mergebot.feishu.FeishuMessageService;
+import com.yiyu.mergebot.feishu.FeishuSender;
 import com.yiyu.mergebot.support.IdempotentStore;
 import com.yiyu.mergebot.yunxiao.MrView;
 import com.yiyu.mergebot.yunxiao.YunxiaoClient;
@@ -41,7 +41,7 @@ class WebhookDispatchServiceTest {
     private static final String DELIVERY = "83fd7702-a9d1-46ca-9c05-058bcb084b89";
 
     private YunxiaoClient client;
-    private FeishuMessageService messageService;
+    private FeishuSender sender;
     private IdempotentStore idempotent;
     private WebhookDispatchService service;
     private final ObjectMapper mapper = new ObjectMapper();
@@ -62,18 +62,18 @@ class WebhookDispatchServiceTest {
                 any(), anyString(), anyBoolean(), org.mockito.ArgumentMatchers.nullable(String.class)))
                 .thenReturn("{}");
 
-        messageService = mock(FeishuMessageService.class);
-        when(messageService.sendCard(anyString(), anyString())).thenReturn("om_test");
+        sender = mock(FeishuSender.class);
+        when(sender.sendCard(anyString(), anyString())).thenReturn("om_test");
 
         idempotent = new IdempotentStore();
-        service = new WebhookDispatchService(feishuProps, client, cardFactory, messageService, idempotent);
+        service = new WebhookDispatchService(feishuProps, client, cardFactory, sender, idempotent);
         ReflectionTestUtils.setField(service, "usePayloadCommit", true);
     }
 
     @Test
     @DisplayName("发飞书卡片失败要判成可重试——它抛的是 IllegalStateException，不属于云效异常分类")
     void sendCardFailureIsRetryable() {
-        when(messageService.sendCard(anyString(), anyString()))
+        when(sender.sendCard(anyString(), anyString()))
                 .thenThrow(new IllegalStateException("发卡片失败: 飞书接口超时"));
 
         DispatchResult result = service.dispatch(payload("open"), DELIVERY);
@@ -114,7 +114,7 @@ class WebhookDispatchServiceTest {
 
         DispatchResult result = service.dispatch(payload("open"), DELIVERY);
 
-        verify(messageService).sendCard(anyString(), anyString());
+        verify(sender).sendCard(anyString(), anyString());
         assertEquals(DispatchResult.Outcome.DONE, result.getOutcome());
     }
 
@@ -125,7 +125,7 @@ class WebhookDispatchServiceTest {
 
         DispatchResult result = service.dispatch(payload("open"), DELIVERY);
 
-        verify(messageService, never()).sendCard(anyString(), anyString());
+        verify(sender, never()).sendCard(anyString(), anyString());
         assertEquals(DispatchResult.Outcome.DONE, result.getOutcome());
         assertTrue(result.getNote().contains("不是待合并"), result.getNote());
     }
@@ -143,7 +143,7 @@ class WebhookDispatchServiceTest {
 
         assertEquals(DispatchResult.Outcome.IN_FLIGHT, result.getOutcome());
         // 关键：不能因为它被判"这次没做事"就当成已完成——上游据此删文件，消息就丢了
-        verify(messageService, never()).sendCard(anyString(), anyString());
+        verify(sender, never()).sendCard(anyString(), anyString());
     }
 
     @Test
@@ -157,7 +157,7 @@ class WebhookDispatchServiceTest {
         assertEquals(DispatchResult.Outcome.IGNORED, second.getOutcome());
         // 文案不能改：/test/last-webhook 和监听服务的日志都靠它认"去重命中"
         assertTrue(second.getNote().contains("已经发过卡片"), second.getNote());
-        verify(messageService, times(1)).sendCard(anyString(), anyString());
+        verify(sender, times(1)).sendCard(anyString(), anyString());
     }
 
     @Test
@@ -199,7 +199,7 @@ class WebhookDispatchServiceTest {
             t.join();
         }
 
-        verify(messageService, times(1)).sendCard(anyString(), anyString());
+        verify(sender, times(1)).sendCard(anyString(), anyString());
         assertEquals(threads, results.size());
         int done = 0;
         for (DispatchResult r : results) {

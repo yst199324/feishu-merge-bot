@@ -3,7 +3,7 @@ package com.yiyu.mergebot.web;
 import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.config.YunxiaoProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
-import com.yiyu.mergebot.feishu.FeishuMessageService;
+import com.yiyu.mergebot.feishu.FeishuSender;
 import com.yiyu.mergebot.feishu.ChatRouter;
 import com.yiyu.mergebot.feishu.MentionResolver;
 import com.yiyu.mergebot.support.IdempotentStore;
@@ -59,7 +59,7 @@ public class FlowWebhookController {
     private final FeishuProperties feishuProps;
     private final YunxiaoClient yunxiaoClient;
     private final CardFactory cardFactory;
-    private final FeishuMessageService messageService;
+    private final FeishuSender sender;
     private final WebhookGuard guard;
     private final IdempotentStore idempotent;
     private final ChatRouter chatRouter;
@@ -69,10 +69,10 @@ public class FlowWebhookController {
                                  FeishuProperties feishuProps,
                                  YunxiaoClient yunxiaoClient,
                                  CardFactory cardFactory,
-                                 FeishuMessageService messageService,
+                                 FeishuSender sender,
                                  WebhookGuard guard,
                                  IdempotentStore idempotent) {
-        this(yunxiaoProps, feishuProps, yunxiaoClient, cardFactory, messageService, guard,
+        this(yunxiaoProps, feishuProps, yunxiaoClient, cardFactory, sender, guard,
                 idempotent, new ChatRouter(feishuProps, new MentionResolver(feishuProps)));
     }
 
@@ -81,7 +81,7 @@ public class FlowWebhookController {
                                  FeishuProperties feishuProps,
                                  YunxiaoClient yunxiaoClient,
                                  CardFactory cardFactory,
-                                 FeishuMessageService messageService,
+                                 FeishuSender sender,
                                  WebhookGuard guard,
                                  IdempotentStore idempotent,
                                  ChatRouter chatRouter) {
@@ -89,7 +89,7 @@ public class FlowWebhookController {
         this.feishuProps = feishuProps;
         this.yunxiaoClient = yunxiaoClient;
         this.cardFactory = cardFactory;
-        this.messageService = messageService;
+        this.sender = sender;
         this.guard = guard;
         this.idempotent = idempotent;
         this.chatRouter = chatRouter;
@@ -162,6 +162,17 @@ public class FlowWebhookController {
             return ResponseEntity.ok("dup");
         }
 
+        return pushAndRespond(repoId, repoName, localId, sourceBranch, key);
+    }
+
+    /**
+     * 查详情 → 定群 → 发卡，顺手处理"发不出去要撤名额"。
+     *
+     * 名额一旦登记就代表"这次要发"，所以任何一条没发出去的路都必须先 forget 再返回/抛出，
+     * 否则流水线几秒后的下一次 push 会被自己挡成 dup，而外面回的是 200，看着完全正常。
+     */
+    private ResponseEntity<String> pushAndRespond(String repoId, String repoName, String localId,
+                                                  String sourceBranch, String key) {
         MrView mr;
         String messageId;
         try {
@@ -184,7 +195,7 @@ public class FlowWebhookController {
             }
             String card = cardFactory.approvalCard(repoPath, repoId, localId, mr, commits,
                     yunxiaoClient.webUrlFor(repoPath, localId, mr), false, chatId);
-            messageId = messageService.sendCard(chatId, card);
+            messageId = sender.sendCard(chatId, card);
         } catch (RuntimeException e) {
             // 卡片没发出去就必须撤掉名额，否则流水线下一次 push（几秒后就可能发生）
             // 会被自己这一次的登记挡成"已通知过"，静默跳过——而外面回的是 200，

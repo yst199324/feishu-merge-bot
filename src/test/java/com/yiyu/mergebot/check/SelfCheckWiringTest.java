@@ -5,6 +5,7 @@ import com.yiyu.mergebot.config.PollProperties;
 import com.yiyu.mergebot.config.YunxiaoProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
 import com.yiyu.mergebot.feishu.FeishuMessageService;
+import com.yiyu.mergebot.feishu.FeishuSender;
 import com.yiyu.mergebot.feishu.FeishuWsRunner;
 import com.yiyu.mergebot.support.WebhookDebugStore;
 import com.yiyu.mergebot.yunxiao.YunxiaoClient;
@@ -40,6 +41,8 @@ class SelfCheckWiringTest {
                 .withBean(FeishuProperties.class)
                 .withBean(PollProperties.class)
                 .withBean(WebhookDebugStore.class)
+                // FeishuSender 在 feishu 包，不在本测试的扫描范围，手动提供
+                .withBean(FeishuSender.class, () -> mock(FeishuSender.class))
                 .withBean(YunxiaoClient.class, () -> mock(YunxiaoClient.class))
                 .withBean(FeishuMessageService.class, () -> mock(FeishuMessageService.class))
                 .withBean(FeishuWsRunner.class, () -> mock(FeishuWsRunner.class))

@@ -6,8 +6,9 @@ import com.yiyu.mergebot.check.SelfCheckReport.Result;
 import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.config.FeishuProperties.MentionRule;
 import com.yiyu.mergebot.feishu.CardFactory;
+import com.yiyu.mergebot.feishu.ChatProbe;
 import com.yiyu.mergebot.feishu.FeishuMessageService;
-import com.yiyu.mergebot.feishu.FeishuMessageService.ChatProbe;
+import com.yiyu.mergebot.feishu.FeishuSender;
 import com.yiyu.mergebot.feishu.FeishuWsRunner;
 import com.yiyu.mergebot.feishu.UserNameDiagnosis;
 import com.yiyu.mergebot.support.Texts;
@@ -51,13 +52,15 @@ class FeishuCheck {
     private static final int FEISHU_NOT_IN_CHAT = 230002;
 
     private final FeishuMessageService messageService;
+    private final FeishuSender sender;
     private final FeishuWsRunner wsRunner;
     private final FeishuProperties feishuProps;
     private final CardFactory cardFactory;
 
-    FeishuCheck(FeishuMessageService messageService, FeishuWsRunner wsRunner,
+    FeishuCheck(FeishuMessageService messageService, FeishuSender sender, FeishuWsRunner wsRunner,
                 FeishuProperties feishuProps, CardFactory cardFactory) {
         this.messageService = messageService;
+        this.sender = sender;
         this.wsRunner = wsRunner;
         this.feishuProps = feishuProps;
         this.cardFactory = cardFactory;
@@ -313,7 +316,7 @@ class FeishuCheck {
             return;
         }
         try {
-            String messageId = messageService.sendCard(target.chatId, selfCheckCard());
+            String messageId = sender.sendCard(target.chatId, selfCheckCard());
             items.add(pass("能发消息",
                     "已发一张到「" + target.label + "」，去群里看一眼。messageId=" + messageId));
         } catch (Exception e) {

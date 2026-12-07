@@ -3,7 +3,7 @@ package com.yiyu.mergebot.web;
 import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.config.YunxiaoProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
-import com.yiyu.mergebot.feishu.FeishuMessageService;
+import com.yiyu.mergebot.feishu.FeishuSender;
 import com.yiyu.mergebot.support.IdempotentStore;
 import com.yiyu.mergebot.support.WebhookGuard;
 import com.yiyu.mergebot.yunxiao.YunxiaoClient;
@@ -48,7 +48,7 @@ class FlowWebhookControllerTest {
     private CardFactory cardFactory;
 
     @Mock
-    private FeishuMessageService messageService;
+    private FeishuSender sender;
 
     @Mock
     private WebhookGuard guard;
@@ -63,7 +63,7 @@ class FlowWebhookControllerTest {
     void setUp() {
         idempotent = new IdempotentStore();
         controller = new FlowWebhookController(yunxiaoProps, feishuProps, yunxiaoClient,
-                cardFactory, messageService, guard, idempotent);
+                cardFactory, sender, guard, idempotent);
     }
 
     @Test

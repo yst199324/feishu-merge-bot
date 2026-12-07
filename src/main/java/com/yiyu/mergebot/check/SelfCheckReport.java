@@ -1,9 +1,7 @@
 package com.yiyu.mergebot.check;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 自检结果，Service 层的领域对象。
@@ -20,7 +18,7 @@ public class SelfCheckReport {
 
     private String time;
     private String summary;
-    private final Map<String, Integer> counts = new LinkedHashMap<>();
+    private Counts counts = new Counts(0, 0, 0, 0);
     private final List<Group> groups = new ArrayList<>();
 
     /** 统计四项数量并生成一句摘要。只由 Service 在检查结束时调用 */
@@ -47,15 +45,54 @@ public class SelfCheckReport {
                 }
             }
         }
-        counts.put("total", pass + warn + fail + skip);
-        counts.put("pass", pass);
-        counts.put("warn", warn);
-        counts.put("fail", fail);
-        counts.put("skip", skip);
-        summary = "共 " + counts.get("total") + " 项：通过 " + pass
+        this.counts = new Counts(pass, warn, fail, skip);
+        summary = "共 " + counts.getTotal() + " 项：通过 " + pass
                 + " · 待确认 " + warn + " · 需要修 " + fail + " · 跳过 " + skip;
         if (fail == 0 && warn > 0) {
             summary += "（没有必须修的项，待确认的看一眼说明即可）";
+        }
+    }
+
+    /**
+     * 四项计数。
+     *
+     * 以前是 {@code Map<String,Integer>}，键名靠调用方记（"fail"/"warn"…），
+     * 写错一个字母就静默拿到 0，编译期完全看不出来。改成对象后键名由编译器保证，
+     * 序列化成 JSON 后字段名和原来的键完全一致，接口结构不变。
+     */
+    public static class Counts {
+        private final int total;
+        private final int pass;
+        private final int warn;
+        private final int fail;
+        private final int skip;
+
+        public Counts(int pass, int warn, int fail, int skip) {
+            this.pass = pass;
+            this.warn = warn;
+            this.fail = fail;
+            this.skip = skip;
+            this.total = pass + warn + fail + skip;
+        }
+
+        public int getTotal() {
+            return total;
+        }
+
+        public int getPass() {
+            return pass;
+        }
+
+        public int getWarn() {
+            return warn;
+        }
+
+        public int getFail() {
+            return fail;
+        }
+
+        public int getSkip() {
+            return skip;
         }
     }
 
@@ -89,7 +126,7 @@ public class SelfCheckReport {
         return summary;
     }
 
-    public Map<String, Integer> getCounts() {
+    public Counts getCounts() {
         return counts;
     }
 
