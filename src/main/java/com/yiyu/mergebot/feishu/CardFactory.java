@@ -1,23 +1,32 @@
 package com.yiyu.mergebot.feishu;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.yunxiao.CommitItem;
 import com.yiyu.mergebot.yunxiao.MrView;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
-import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.OffsetDateTime;
-import java.time.ZoneId;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+
+import static com.yiyu.mergebot.feishu.CardJson.blank;
+import static com.yiyu.mergebot.feishu.CardJson.button;
+import static com.yiyu.mergebot.feishu.CardJson.buttons;
+import static com.yiyu.mergebot.feishu.CardJson.card;
+import static com.yiyu.mergebot.feishu.CardJson.copyValue;
+import static com.yiyu.mergebot.feishu.CardJson.esc;
+import static com.yiyu.mergebot.feishu.CardJson.formatTime;
+import static com.yiyu.mergebot.feishu.CardJson.headOf;
+import static com.yiyu.mergebot.feishu.CardJson.linkButton;
+import static com.yiyu.mergebot.feishu.CardJson.linkRow;
+import static com.yiyu.mergebot.feishu.CardJson.markdown;
+import static com.yiyu.mergebot.feishu.CardJson.nowText;
+import static com.yiyu.mergebot.feishu.CardJson.plain;
+import static com.yiyu.mergebot.feishu.CardJson.shortTime;
+import static com.yiyu.mergebot.feishu.CardJson.toJson;
+import static com.yiyu.mergebot.feishu.CardJson.trim;
 
 /**
  * 卡片构造。全部使用卡片 JSON 2.0 结构。
@@ -28,8 +37,6 @@ import java.util.Map;
  */
 @Component
 public class CardFactory {
-
-    private final ObjectMapper mapper = new ObjectMapper();
 
     private final MentionResolver mentionResolver;
 
@@ -103,29 +110,8 @@ public class CardFactory {
                                     String commitBlock, String commitLine, String webUrl, String chatId) {
         List<Object> elements = new ArrayList<>();
         elements.add(markdown(summary(repoName, repoId, localId, mr)));
-
-        // @ 负责人。标签由 MentionResolver 生成，这里**刻意不经过 esc()**：
-        // 卡片里的 at 标签是 <at id="ou_xxx"></at>，转义后飞书只会当成一串普通文字。
-        // 只加在待审批卡上：结果卡是同一条消息的原地更新，再 @ 一次属于重复打扰。
-        //
-        // chatId 为空时按项目路径路由，不能回落默认群：
-        // 「点取消 / 重复点击」恢复待审批卡走的就是这条路，它必须和初次发卡用同一个群，
-        // 否则配在前端群的人换不到 open_id，恢复出来的卡片会少掉那行 @。
-        String targetChatId = blank(chatId, mentionResolver.chatIdFor(repoName));
-        String mentions = mentionResolver.atTags(repoName, targetChatId);
-        if (!mentions.isEmpty()) {
-            elements.add(markdown(mentions));
-        }
-
-        // 说明：审核的人最先想知道"这个改动是干什么的"，没有的话明确写"未填写"，
-        // 而不是悄悄省略——省略会让人以为是卡片渲染出了问题
-        String desc = trim(mr == null ? null : mr.getDescription(), 200);
-        if (!desc.isEmpty()) {
-            elements.add(markdown("<font color='grey'>说明</font>\n" + esc(desc)));
-        }
-        if (!commitBlock.isEmpty()) {
-            elements.add(markdown(commitBlock));
-        }
+        addMention(elements, repoName, chatId);
+        addDescription(elements, mr, commitBlock);
 
         // 链接优先用 Webhook 报文里云效自己给的（调用方已经解析好传进来），
         // 拿不到才回落到详情接口/本地拼接。提前算好，因为还要塞进按钮值给结果卡用
@@ -134,38 +120,75 @@ public class CardFactory {
         // 按钮区单独一个方法：能不能点的规则比较绕，混在骨架里容易看漏。
         // 链接和最近提交会跟着按钮值带下去，给结果卡透传。
         elements.add(actionButtons(repoName, repoId, localId, mr, commitLine, url));
-
-        // 云效链接区：一行两个按钮（主操作「在云效打开」+ 窄一号的「复制」），
-        // 下面再留一行灰字原文，想直接看到完整地址的人不用点。
-        //
-        // 为什么不把 URL 单列一行放在正文而放在最底部：太占地方，大部分时候没人看。
-        //
-        // 注意：**手机端长按卡片不会选中文字**，弹出的是消息菜单（转发/复制消息链接/置顶），
-        // 「复制消息链接」拿到的是 applink.feishu.cn 的飞书消息链接，不是这里这串云效地址。
-        // 所以灰字不能写"长按可复制"——早期版本就写错了这句，用户照着长按，复制出来的是一条飞书链接。
-        // 真正能复制的是**文本消息**，所以「复制」做成按钮：点了由机器人私聊发一条只有链接的纯文本。
-        if (!url.isEmpty()) {
-            elements.add(linkRow("在云效打开", url, copyValue(repoName, url)));
-        }
+        addLinkBlock(elements, repoName, url);
 
         elements.add(markdown("<font color='grey'>机器人自动检查：冲突 "
                 + mr.conflictText() + "；卡点 " + mr.requirementsText()
                 + behindHint(mr) + "</font>"));
-
         if (!url.isEmpty()) {
             elements.add(markdown("<font color='grey'>云效链接（点一下在浏览器打开）：" + esc(url) + "</font>"));
         }
 
-        // 头部跟着状态走：已关闭灰、已合并绿、待审批蓝。
-        // 群里颜色是"要不要处理"的信号，蓝色待审批配两个灰按钮会自相矛盾。
+        return toJson(card(headTemplate(mr), approvalHeadTitle(mr, repoName), elements));
+    }
+
+    /**
+     * @ 负责人。标签由 MentionResolver 生成，这里**刻意不经过 esc()**：
+     * 卡片里的 at 标签是 <at id="ou_xxx"></at>，转义后飞书只会当成一串普通文字。
+     * 只加在待审批卡上：结果卡是同一条消息的原地更新，再 @ 一次属于重复打扰。
+     *
+     * chatId 为空时按项目路径路由，不能回落默认群：
+     * 「点取消 / 重复点击」恢复待审批卡走的就是这条路，它必须和初次发卡用同一个群，
+     * 否则配在前端群的人换不到 open_id，恢复出来的卡片会少掉那行 @。
+     */
+    private void addMention(List<Object> elements, String repoName, String chatId) {
+        String targetChatId = blank(chatId, mentionResolver.chatIdFor(repoName));
+        String mentions = mentionResolver.atTags(repoName, targetChatId);
+        if (!mentions.isEmpty()) {
+            elements.add(markdown(mentions));
+        }
+    }
+
+    /** 说明 + 提交列表。审核的人最先想知道"这个改动是干什么的" */
+    private void addDescription(List<Object> elements, MrView mr, String commitBlock) {
+        // 没有说明时明确写"未填写"，而不是悄悄省略——省略会让人以为是卡片渲染出了问题
+        String desc = trim(mr == null ? null : mr.getDescription(), 200);
+        if (!desc.isEmpty()) {
+            elements.add(markdown("<font color='grey'>说明</font>\n" + esc(desc)));
+        }
+        if (!commitBlock.isEmpty()) {
+            elements.add(markdown(commitBlock));
+        }
+    }
+
+    /**
+     * 云效链接区：一行两个按钮（主操作「在云效打开」+ 窄一号的「复制」），
+     * 下面再留一行灰字原文，想直接看到完整地址的人不用点。
+     *
+     * 为什么不把 URL 单列一行放在正文而放在最底部：太占地方，大部分时候没人看。
+     *
+     * 注意：**手机端长按卡片不会选中文字**，弹出的是消息菜单（转发/复制消息链接/置顶），
+     * 「复制消息链接」拿到的是 applink.feishu.cn 的飞书消息链接，不是这里这串云效地址。
+     * 所以灰字不能写"长按可复制"——早期版本就写错了这句，用户照着长按，复制出来的是一条飞书链接。
+     * 真正能复制的是**文本消息**，所以「复制」做成按钮：点了由机器人私聊发一条只有链接的纯文本。
+     */
+    private void addLinkBlock(List<Object> elements, String repoName, String url) {
+        if (!url.isEmpty()) {
+            elements.add(linkRow("在云效打开", url, copyValue(repoName, url)));
+        }
+    }
+
+    /**
+     * 待审批卡的头部文案。
+     *
+     * 头部跟着状态走：已关闭灰、已合并绿、待审批蓝。
+     * 群里颜色是"要不要处理"的信号，蓝色待审批配两个灰按钮会自相矛盾。
+     */
+    private String approvalHeadTitle(MrView mr, String repoName) {
         String mrTitle = mr == null ? "" : blank(mr.getTitle(), "");
         String label = headLabel(mr);
         String headTitle = headOf(label, mrTitle, repoName);
-        if (label.equals(headTitle)) {
-            headTitle = "合并请求" + label;
-        }
-
-        return toJson(card(headTemplate(mr), headTitle, elements));
+        return label.equals(headTitle) ? "合并请求" + label : headTitle;
     }
 
     /**
@@ -321,7 +344,22 @@ public class CardFactory {
     public String resultCard(String repoName, String taskTitle, ResultKind kind, String operator,
                              String message, MrView mr, String detailUrl, String commitLine) {
         List<Object> elements = new ArrayList<>();
+        elements.add(markdown(resultHead(kind, message, taskTitle, commitLine)));
+        elements.add(markdown(resultDetail(repoName, operator, mr)));
 
+        String url = blank(detailUrl, mr == null ? "" : blank(mr.getDetailUrl(), ""));
+        if (!url.isEmpty()) {
+            // 结果卡和待审批卡用同一套按钮行：打开 + 复制。
+            // 结果卡虽然不能再操作了，但"把链接捞到电脑上看"这个需求一样有
+            elements.add(linkRow("去云效查看", url, copyValue(repoName, url)));
+            elements.add(markdown("<font color='grey'>云效链接（点一下在浏览器打开）：" + esc(url) + "</font>"));
+        }
+
+        return toJson(card(kind.getColor(), headOf(kind.getLabel(), taskTitle, repoName), elements));
+    }
+
+    /** 结果卡上半段：结论、完整标题、最近提交。正文的标题不截断，header 放不下就用这里看全 */
+    private String resultHead(ResultKind kind, String message, String taskTitle, String commitLine) {
         StringBuilder sb = new StringBuilder();
         // 结果行放最前面。加「结果：」标签是有意的：不带标签时，
         // 一行彩色加粗的字容易被误读成标题，而它其实是操作结论。
@@ -338,8 +376,12 @@ public class CardFactory {
             sb.append("\n<font color='grey'>最近提交</font>\n")
                     .append(esc(commitLine)).append("\n");
         }
-        sb.append("\n");
+        return sb.append("\n").toString().trim();
+    }
 
+    /** 结果卡下半段：项目、分支、发起人、处理人（谁在什么时候点的） */
+    private String resultDetail(String repoName, String operator, MrView mr) {
+        StringBuilder sb = new StringBuilder();
         sb.append("项目：").append(esc(blank(repoName, "未知"))).append("\n");
         if (mr != null) {
             sb.append(branchLine(mr)).append("\n");
@@ -350,81 +392,7 @@ public class CardFactory {
         // 谁在什么时候处理的。以前只有发起时间，回看时对不上"是哪次点的"
         sb.append("处理：").append(esc(blank(operator, "未知")))
                 .append(" · ").append(esc(nowText()));
-        elements.add(markdown(sb.toString()));
-
-        String url = blank(detailUrl, mr == null ? "" : blank(mr.getDetailUrl(), ""));
-        if (!url.isEmpty()) {
-            // 结果卡和待审批卡用同一套按钮行：打开 + 复制。
-            // 结果卡虽然不能再操作了，但"把链接捞到电脑上看"这个需求一样有
-            elements.add(linkRow("去云效查看", url, copyValue(repoName, url)));
-            elements.add(markdown("<font color='grey'>云效链接（点一下在浏览器打开）：" + esc(url) + "</font>"));
-        }
-
-        return toJson(card(kind.getColor(), headOf(kind.getLabel(), taskTitle, repoName), elements));
-    }
-
-    /**
-     * 卡片头部那一行大概能放多少个"半角字符"（一个中文算两个）。
-     *
-     * 飞书 header 是单行 plain_text，**不支持换行**（换行符会被忽略），
-     * 群消息列表也只显示这一行。所以标题再长也只能截，
-     * 我们截得合理一点，别让飞书再截第二次。
-     */
-    private static final int HEAD_MAX_WIDTH = 38;
-
-    /**
-     * header 文案：「状态 · 标题」。
-     *
-     * 标题为空回落到项目名；两个都空就只显示状态。
-     * 为什么一定要带标题：群消息列表只显示这一行，只写状态等于没说是哪条请求。
-     *
-     * 截断按**显示宽度**算，不是字符数：中文一个字占两位宽。
-     * 以前按"24 个字符"截，中文标题实际占 48 宽（超出后被飞书再截一次，看着像被切了两次），
-     * 而英文项目名只占 24 宽（白白浪费）。现在统一按宽度 38 算：
-     * 中文标题能放 19 个字，`1998java/source-admin-new` 这种项目名能完整显示。
-     */
-    private String headOf(String status, String title, String repoName) {
-        String t = blank(title, "");
-        if (t.isEmpty()) {
-            t = blank(repoName, "");
-        }
-        return t.isEmpty() ? status : status + " · " + shortenByWidth(t, HEAD_MAX_WIDTH);
-    }
-
-    /**
-     * 按显示宽度截断：中文/全角算 2，其余算 1。
-     *
-     * 截断后加省略号，让读者知道"后面还有"。
-     * 完整内容一定还会在正文里出现一次，不用担心里面的字丢了。
-     */
-    private String shortenByWidth(String s, int maxWidth) {
-        if (s == null || s.isEmpty()) {
-            return "";
-        }
-        int width = 0;
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            int cw = isWide(c) ? 2 : 1;
-            if (width + cw > maxWidth) {
-                return sb.append("…").toString();
-            }
-            sb.append(c);
-            width += cw;
-        }
-        return s;
-    }
-
-    /** 粗略判断是不是"占两格"的字符：CJK 汉字、假名、全角标点都在这个区间 */
-    private boolean isWide(char c) {
-        return c >= 0x1100 && (c <= 0x115F        // 韩文字母
-                || c == 0x2329 || c == 0x232A
-                || (c >= 0x2E80 && c <= 0xA4CF)   // CJK 部首、汉字、假名、全角符号
-                || (c >= 0xAC00 && c <= 0xD7A3)   // 韩文音节
-                || (c >= 0xF900 && c <= 0xFAFF)   // CJK 兼容汉字
-                || (c >= 0xFE30 && c <= 0xFE6F)   // CJK 兼容形式
-                || (c >= 0xFF00 && c <= 0xFF60)   // 全角 ASCII
-                || (c >= 0xFFE0 && c <= 0xFFE6));
+        return sb.toString();
     }
 
     // ---------------------------------------------------------------- 内部
@@ -495,238 +463,4 @@ public class CardFactory {
                 + "编号：" + esc(localId) + "　状态：" + esc(mr.getStatus());
     }
 
-    private Map<String, Object> card(String template, String title, List<Object> elements) {
-        Map<String, Object> headerTitle = new LinkedHashMap<>();
-        headerTitle.put("tag", "plain_text");
-        headerTitle.put("content", title);
-
-        Map<String, Object> header = new LinkedHashMap<>();
-        header.put("template", template);
-        header.put("title", headerTitle);
-
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("elements", elements);
-
-        Map<String, Object> config = new LinkedHashMap<>();
-        config.put("update_multi", true);
-
-        Map<String, Object> root = new LinkedHashMap<>();
-        root.put("schema", "2.0");
-        root.put("config", config);
-        root.put("header", header);
-        root.put("body", body);
-        return root;
-    }
-
-    private Map<String, Object> markdown(String content) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("tag", "markdown");
-        m.put("content", content);
-        return m;
-    }
-
-    private Map<String, Object> plain(String content) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("tag", "plain_text");
-        m.put("content", content);
-        return m;
-    }
-
-    /** 两个按钮并排一行 */
-    private Map<String, Object> buttons(Map<String, Object> left, Map<String, Object> right) {
-        Map<String, Object> col1 = new LinkedHashMap<>();
-        col1.put("tag", "column");
-        col1.put("width", "auto");
-        col1.put("weight", 1);
-        col1.put("vertical_align", "center");
-        col1.put("elements", Arrays.asList(left));
-
-        Map<String, Object> col2 = new LinkedHashMap<>();
-        col2.put("tag", "column");
-        col2.put("width", "auto");
-        col2.put("weight", 1);
-        col2.put("vertical_align", "center");
-        col2.put("elements", Arrays.asList(right));
-
-        Map<String, Object> set = new LinkedHashMap<>();
-        set.put("tag", "column_set");
-        set.put("flex_mode", "bisect");
-        set.put("horizontal_spacing", "8px");
-        set.put("columns", Arrays.asList(col1, col2));
-        return set;
-    }
-
-    /**
-     * 卡片底部那一行：左边「在云效打开」占大部分宽度，右边一个窄一号的「复制」。
-     *
-     * 为什么「复制」要做成按钮：卡片正文的文字在手机端**不可选中**，长按弹的是消息菜单，
-     * 「复制消息链接」拿到的是一条 applink.feishu.cn 的飞书链接，不是云效地址。
-     * 唯一能真正复制出原文的是普通文本消息，所以按钮点了之后由机器人私聊发一条纯文本。
-     *
-     * 尺寸上刻意压小（分栏权重 3:1 + size=small）：
-     * 打开云效才是主操作，复制只是"顺手把链接捞到电脑上"的辅助动作，不该和主按钮一样抢眼。
-     */
-    private Map<String, Object> linkRow(String linkText, String url, Map<String, Object> copyValue) {
-        Map<String, Object> open = linkButton(linkText, "default", url);
-        Map<String, Object> copy = button("复制", "default", copyValue);
-        copy.put("size", "small");
-        return weightedRow(open, 3, copy, 1);
-    }
-
-    /**
-     * 按权重分栏的一行。
-     *
-     * 关键点：`weight` **只在 column 的 width 为 weighted 时才生效**，
-     * 写成 width=auto 配 weight 是无效的（飞书不会报错，只是白写）。
-     */
-    private Map<String, Object> weightedRow(Map<String, Object> left, int leftWeight,
-                                            Map<String, Object> right, int rightWeight) {
-        Map<String, Object> col1 = column(left, leftWeight);
-        Map<String, Object> col2 = column(right, rightWeight);
-
-        Map<String, Object> set = new LinkedHashMap<>();
-        set.put("tag", "column_set");
-        // 用 none 而不是 bisect：bisect 是二等分，会把小按钮撑成和主按钮一样宽
-        set.put("flex_mode", "none");
-        set.put("horizontal_spacing", "8px");
-        set.put("columns", Arrays.asList(col1, col2));
-        return set;
-    }
-
-    private Map<String, Object> column(Map<String, Object> element, int weight) {
-        Map<String, Object> col = new LinkedHashMap<>();
-        col.put("tag", "column");
-        col.put("width", "weighted");
-        col.put("weight", weight);
-        col.put("vertical_align", "center");
-        col.put("elements", Arrays.asList(element));
-        return col;
-    }
-
-    /**
-     * 「复制」按钮的回传值。
-     *
-     * 只带链接和项目名，**不带仓库编号和请求编号**：复制是只读动作，
-     * 不需要这两个参数也能完成；少带两个字段，卡片被转发到别的群也照样能用。
-     */
-    private Map<String, Object> copyValue(String repoName, String url) {
-        Map<String, Object> v = new LinkedHashMap<>();
-        v.put("act", "copy");
-        v.put("url", url == null ? "" : url);
-        v.put("name", repoName == null ? "" : repoName);
-        return v;
-    }
-
-    /** 回调按钮：点击后把 value 回传给服务端 */
-    private Map<String, Object> button(String text, String type, Map<String, Object> callbackValue) {
-        Map<String, Object> behavior = new LinkedHashMap<>();
-        behavior.put("type", "callback");
-        behavior.put("value", callbackValue);
-        return rawButton(text, type, behavior);
-    }
-
-    /** 跳转按钮：只在卡片上打开链接，不回调服务端 */
-    private Map<String, Object> linkButton(String text, String type, String url) {
-        Map<String, Object> behavior = new LinkedHashMap<>();
-        behavior.put("type", "open_url");
-        behavior.put("default_url", url);
-        return rawButton(text, type, behavior);
-    }
-
-    private Map<String, Object> rawButton(String text, String type, Map<String, Object> behavior) {
-        Map<String, Object> btn = new LinkedHashMap<>();
-        btn.put("tag", "button");
-        btn.put("text", plain(text));
-        btn.put("type", type);
-        btn.put("width", "fill");
-        btn.put("behaviors", Arrays.asList(behavior));
-        return btn;
-    }
-
-    private String toJson(Map<String, Object> card) {
-        try {
-            return mapper.writeValueAsString(card);
-        } catch (JsonProcessingException e) {
-            throw new IllegalStateException("卡片 JSON 序列化失败", e);
-        }
-    }
-
-    /** 卡片文本里带 & < > 会破坏结构，简单转义 */
-    private String esc(String s) {
-        if (s == null) {
-            return "";
-        }
-        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
-    }
-
-    private String blank(String s, String fallback) {
-        return s == null || s.trim().isEmpty() ? fallback : s;
-    }
-
-    /**
-     * 截断长文本。合并请求说明经常是好几段加空行，
-     * 原样贴进卡片会把按钮挤到看不见，所以超长截断、连续空行压成一个。
-     */
-    private String trim(String s, int max) {
-        if (s == null) {
-            return "";
-        }
-        String t = s.replace("\r\n", "\n").replaceAll("\n{3,}", "\n\n").trim();
-        return t.length() <= max ? t : t.substring(0, max - 1) + "…";
-    }
-
-    private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm");
-
-    /** 结果卡里用短格式：一群人看群消息，年份没什么用，省出来的位置给别的信息 */
-    private static final DateTimeFormatter SHORT_TIME_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm");
-
-    /** 卡片生成时刻，即"处理时间"。卡片是同步渲染的，和真正处理完的时间差在毫秒级 */
-    private String nowText() {
-        return LocalDateTime.now().format(SHORT_TIME_FMT);
-    }
-
-    /** 把云效时间转成短格式（MM-dd HH:mm），解析不出来时退回原样 */
-    private String shortTime(String raw) {
-        String full = formatTime(raw);
-        if ("未知".equals(full)) {
-            return full;
-        }
-        try {
-            return LocalDateTime.parse(full, TIME_FMT).format(SHORT_TIME_FMT);
-        } catch (Exception ignore) {
-            return full;
-        }
-    }
-
-    /**
-     * 把云效返回的时间变成群里看得懂的样子。
-     *
-     * 云效不同接口给的时间格式不一样，三种都见过：
-     *   2026-11-18T06:20:33Z           UTC，要转成东八区才是本地时间
-     *   2026-11-18T14:20:33+08:00      带偏移量
-     *   2026-11-18 14:20:33            纯本地时间
-     * 逐个试，全失败就原样截到分钟，不抛异常——时间显示不出来不该让卡片发不出去。
-     */
-    private String formatTime(String raw) {
-        if (raw == null || raw.trim().isEmpty()) {
-            return "未知";
-        }
-        String s = raw.trim();
-        try {
-            return OffsetDateTime.parse(s)
-                    .atZoneSameInstant(ZoneId.systemDefault())
-                    .format(TIME_FMT);
-        } catch (Exception ignore) {
-            // 不是带时区的格式，试下一种
-        }
-        try {
-            return Instant.parse(s)
-                    .atZone(ZoneId.systemDefault())
-                    .format(TIME_FMT);
-        } catch (Exception ignore) {
-            // 同上
-        }
-        String t = s.replace('T', ' ');
-        return t.length() >= 16 ? t.substring(0, 16) : t;
-    }
 }

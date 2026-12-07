@@ -479,7 +479,7 @@ http://你的公网IP:18123/test/doctor
 | 参数 | 作用 | 默认 |
 |---|---|---|
 | `?card=false` | 不发测试卡片 | 默认**会**发一张到群里 |
-| `?format=json` | 返回结构化数据，给脚本用 | 默认纯文本，人看 |
+| `?format=json` | 返回结构化数据，给脚本用：`{"success":true,"data":{"time","summary","counts","groups":[{"name","items":[{"no","level","levelLabel","title","detail","fix"}]}]}}`。`level` 是 `PASS/WARN/FAIL/SKIP`，`levelLabel` 是中文 | 默认纯文本，人看 |
 
 ```bash
 # 纯文本（默认）
@@ -599,6 +599,11 @@ curl "127.0.0.1:8081/test/doctor?format=json"
 ## 八、手动逐条验证（自检之外）
 
 自检能覆盖 90%，剩下这些只能手动看：
+
+> 所有 `/test/*` 接口都返回同一个壳：`{"success": true, "message": null, "data": {...}}`。
+> 成功看 `data`，失败看 `message`（此时 `data` 为 null）。以前成功返回对象、失败返回一个字符串，
+> 脚本没法统一解析，现在不用再猜这次是哪种。
+> 例外是 `/test/doctor?format=json`：它的 `data` 里是整个自检报告；不带 `format=json` 时仍是纯文本。
 
 ```bash
 # 服务活着吗

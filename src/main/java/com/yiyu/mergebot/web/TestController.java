@@ -4,11 +4,26 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lark.oapi.service.im.v1.model.ListChat;
 import com.lark.oapi.service.im.v1.model.ListChatResp;
+import com.yiyu.mergebot.check.SelfCheckReport;
 import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.feishu.CardFactory;
 import com.yiyu.mergebot.feishu.ChatRouter;
 import com.yiyu.mergebot.feishu.FeishuMessageService;
 import com.yiyu.mergebot.poll.MergeRequestPoller;
+import com.yiyu.mergebot.support.WebhookDebugInfo;
+import com.yiyu.mergebot.web.vo.ApiResult;
+import com.yiyu.mergebot.web.vo.ChatListVO;
+import com.yiyu.mergebot.web.vo.ChatSummaryVO;
+import com.yiyu.mergebot.web.vo.LastWebhookVO;
+import com.yiyu.mergebot.web.vo.MrListVO;
+import com.yiyu.mergebot.web.vo.MrRawVO;
+import com.yiyu.mergebot.web.vo.MrSummaryVO;
+import com.yiyu.mergebot.web.vo.RepoListVO;
+import com.yiyu.mergebot.web.vo.RepoSummaryVO;
+import com.yiyu.mergebot.web.vo.ScanResultVO;
+import com.yiyu.mergebot.web.vo.SelfCheckReportVO;
+import com.yiyu.mergebot.web.vo.TestCardResultVO;
+import com.yiyu.mergebot.web.vo.WhoAmIResultVO;
 import com.yiyu.mergebot.yunxiao.CommitItem;
 import com.yiyu.mergebot.yunxiao.MrItem;
 import com.yiyu.mergebot.yunxiao.MrView;
@@ -99,11 +114,13 @@ public class TestController {
     @GetMapping("/doctor")
     public ResponseEntity<Object> doctor(@RequestParam(defaultValue = "true") boolean card,
                                          @RequestParam(defaultValue = "text") String format) {
-        com.yiyu.mergebot.check.SelfCheckService.Report report = selfCheck.run(card);
+        SelfCheckReport report = selfCheck.run(card);
         if ("json".equalsIgnoreCase(format)) {
+            // 这里 body 是 ApiResult<SelfCheckReportVO>；整个方法不能用单一泛型表达，
+            // 因为同一个 URL 要按 format 返回两种完全不同的内容（纯文本 / JSON）
             return ResponseEntity.ok()
                     .contentType(MediaType.APPLICATION_JSON)
-                    .body(report);
+                    .body(ApiResult.ok(SelfCheckReportVO.from(report)));
         }
         // 字符集必须显式写死：Spring 对 String 默认用 ISO-8859-1，
         // 不指定的话浏览器里中文会变成一片问号
@@ -129,13 +146,14 @@ public class TestController {
      *   处理结果 = "来源校验失败"            → Secret Token 和 yml 里的不一致
      */
     @GetMapping("/last-webhook")
-    public Object lastWebhook() {
-        Map<String, Object> v = webhookDebug.latest();
-        if (v.isEmpty()) {
-            v.put("hint", "还没收到过任何 Webhook。先去云效该 Webhook 上点「测试」，"
+    public ApiResult<LastWebhookVO> lastWebhook() {
+        WebhookDebugInfo info = webhookDebug.latest();
+        LastWebhookVO vo = LastWebhookVO.from(info);
+        if (vo.getReceivedAt() == null) {
+            vo.setHint("还没收到过任何 Webhook。先去云效该 Webhook 上点「测试」，"
                     + "或确认 URL 里的 IP:端口 从公网真能访问到");
         }
-        return v;
+        return ApiResult.ok(vo);
     }
 
     /**
@@ -152,35 +170,34 @@ public class TestController {
      *   权限没开通（99991672）、人不在应用可用范围（41050）、还是参数传错。
      */
     @GetMapping("/whoami")
-    public Map<String, Object> whoami(@RequestParam(value = "openId", defaultValue = "") String openId) {
-        return messageService.diagnoseUserName(openId);
+    public ApiResult<WhoAmIResultVO> whoami(@RequestParam(value = "openId", defaultValue = "") String openId) {
+        return ApiResult.ok(WhoAmIResultVO.from(messageService.diagnoseUserName(openId)));
     }
 
     @GetMapping("/mrs")
-    public Object openMergeRequests(@RequestParam String repo) {
+    public ApiResult<MrListVO> openMergeRequests(@RequestParam String repo) {
         try {
-            List<Map<String, Object>> list = new ArrayList<>();
+            List<MrSummaryVO> list = new ArrayList<>();
             for (MrItem item : yunxiao.listOpenChangeRequests(repo)) {
                 MrView mr = item.getMr();
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("mrId", item.getLocalId());
-                m.put("title", mr.getTitle());
-                m.put("source", mr.getSourceBranch());
-                m.put("target", mr.getTargetBranch());
-                m.put("author", mr.getAuthorName());
-                m.put("status", mr.getStatus());
-                m.put("conflict", mr.conflictText());
-                m.put("requirements", mr.requirementsText());
-                list.add(m);
+                MrSummaryVO vo = new MrSummaryVO();
+                vo.setMrId(item.getLocalId());
+                vo.setTitle(mr.getTitle());
+                vo.setSource(mr.getSourceBranch());
+                vo.setTarget(mr.getTargetBranch());
+                vo.setAuthor(mr.getAuthorName());
+                vo.setStatus(mr.getStatus());
+                vo.setConflict(mr.conflictText());
+                vo.setRequirements(mr.requirementsText());
+                list.add(vo);
             }
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("ok", true);
-            result.put("count", list.size());
-            result.put("items", list);
-            return result;
+            MrListVO data = new MrListVO();
+            data.setTotal(list.size());
+            data.setItems(list);
+            return ApiResult.ok(data);
         } catch (Exception e) {
             log.error("查询待合并请求失败", e);
-            return "查询失败：" + e.getMessage();
+            return ApiResult.fail("查询失败：" + e.getMessage());
         }
     }
 
@@ -199,18 +216,17 @@ public class TestController {
      * 加 &full=true 连原文 JSON 一起返回（默认只在 parsedTotal=0 时返回原文）。
      */
     @GetMapping("/mrs-raw")
-    public Object openMergeRequestsRaw(@RequestParam String repo,
-                                       @RequestParam(defaultValue = "false") boolean full) {
+    public ApiResult<MrRawVO> openMergeRequestsRaw(@RequestParam String repo,
+                                                   @RequestParam(defaultValue = "false") boolean full) {
         String url = yunxiao.changeRequestsUrl(repo);
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("url", url);
+        MrRawVO data = new MrRawVO();
+        data.setUrl(url);
         try {
             String raw = yunxiao.rawGet(url);
-            result.put("ok", true);
-            result.put("rawLength", raw == null ? 0 : raw.length());
+            data.setRawLength(raw == null ? 0 : raw.length());
             if (!org.springframework.util.StringUtils.hasText(raw)) {
-                result.put("hint", "云效返回了空内容。检查令牌、组织 ID 是否正确");
-                return result;
+                data.setHint("云效返回了空内容。检查令牌、组织 ID 是否正确");
+                return ApiResult.ok(data);
             }
 
             JsonNode root = mapper.readTree(raw);
@@ -218,7 +234,7 @@ public class TestController {
 
             // 状态值分布：这是分辨"字段名/枚举值变了"最直接的证据
             Map<String, Integer> statusCounts = new LinkedHashMap<>();
-            List<Map<String, Object>> rows = new ArrayList<>();
+            List<MrRawVO.Row> rows = new ArrayList<>();
             for (JsonNode n : items) {
                 // 列表接口用 state，详情接口用 status，两个都打出来，
                 // 免得下次又靠猜是哪个字段
@@ -227,49 +243,47 @@ public class TestController {
                 String key = !status.isEmpty() ? status : (!state.isEmpty() ? "(state) " + state : "（两者都没有）");
                 statusCounts.merge(key, 1, Integer::sum);
 
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("localId", n.path("localId").asText(n.path("iid").asText("")));
-                m.put("status", status);
-                m.put("state", state);
-                m.put("source", n.path("sourceBranch").asText(""));
-                m.put("target", n.path("targetBranch").asText(""));
-                m.put("title", n.path("title").asText(""));
-                m.put("author", n.path("author").path("name").asText(""));
-                rows.add(m);
+                MrRawVO.Row row = new MrRawVO.Row();
+                row.setLocalId(n.path("localId").asText(n.path("iid").asText("")));
+                row.setStatus(status);
+                row.setState(state);
+                row.setSource(n.path("sourceBranch").asText(""));
+                row.setTarget(n.path("targetBranch").asText(""));
+                row.setTitle(n.path("title").asText(""));
+                row.setAuthor(n.path("author").path("name").asText(""));
+                rows.add(row);
             }
 
-            result.put("parsedTotal", items.size());
-            result.put("statusCounts", statusCounts);
-            result.put("items", rows);
+            data.setParsedTotal(items.size());
+            data.setStatusCounts(statusCounts);
+            data.setItems(rows);
 
             // 待合并条数：详情接口的写法（TO_BE_MERGED）和列表接口的写法（state=opened）都算
             int openCount = statusCounts.getOrDefault("TO_BE_MERGED", 0)
                     + statusCounts.getOrDefault("(state) opened", 0);
-            result.put("openCount", openCount);
+            data.setOpenCount(openCount);
 
             if (items.isEmpty()) {
-                result.put("hint", "原文里没找到任何数组元素。云效可能把列表包在别的字段里，"
+                data.setHint("原文里没找到任何数组元素。云效可能把列表包在别的字段里，"
                         + "看下面 raw 里的结构，把字段名告诉我");
-                result.put("raw", raw);
+                data.setRaw(raw);
             } else if (openCount == 0) {
-                result.put("hint", "拿到 " + items.size() + " 条数据，但没有一条是待合并状态。"
+                data.setHint("拿到 " + items.size() + " 条数据，但没有一条是待合并状态。"
                         + "若 statusCounts 里全是 merged/closed，说明这个仓库当前确实没有待合并请求");
                 if (full) {
-                    result.put("raw", raw);
+                    data.setRaw(raw);
                 }
             } else {
-                result.put("hint", "有 " + openCount + " 条待合并请求，数据正常。"
-                        + "若 /test/mrs 仍是 count:0，说明服务器上跑的还是旧 jar");
+                data.setHint("有 " + openCount + " 条待合并请求，数据正常。"
+                        + "若 /test/mrs 仍是 total=0，说明服务器上跑的还是旧 jar");
                 if (full) {
-                    result.put("raw", raw);
+                    data.setRaw(raw);
                 }
             }
-            return result;
+            return ApiResult.ok(data);
         } catch (Exception e) {
             log.error("查云效原文失败", e);
-            result.put("ok", false);
-            result.put("error", e.getMessage());
-            return result;
+            return ApiResult.fail("查云效原文失败（" + url + "）：" + e.getMessage());
         }
     }
 
@@ -324,8 +338,8 @@ public class TestController {
      * 两个都不传就列出最近活跃的 100 个仓库。
      */
     @GetMapping("/repos")
-    public Object repositories(@RequestParam(required = false, defaultValue = "") String name,
-                               @RequestParam(required = false, defaultValue = "") String path) {
+    public ApiResult<RepoListVO> repositories(@RequestParam(required = false, defaultValue = "") String name,
+                                              @RequestParam(required = false, defaultValue = "") String path) {
         try {
             String exactPath = path.trim();
             String exactName = name.trim();
@@ -339,71 +353,71 @@ public class TestController {
             // 传了 path 且能对上时**只返回 exact**，避免照着一个重名仓库抄走 ID；
             // 一个都对不上（比如云效返回的 path 带的是命名空间 ID）才退回给 fuzzy，
             // 并把返回的 path 原样打出来，让人自己认——绝不静默挑一个。
-            List<Map<String, Object>> exactList = new ArrayList<>();
-            List<Map<String, Object>> fuzzyList = new ArrayList<>();
+            List<RepoSummaryVO> exactList = new ArrayList<>();
+            List<RepoSummaryVO> fuzzyList = new ArrayList<>();
 
             for (RepoItem repo : yunxiao.listRepositories(keyword)) {
                 boolean exact = exactPath.isEmpty()
                         ? repo.getName() != null && repo.getName().equalsIgnoreCase(exactName)
                         : RepoMatcher.pathEquals(repo, exactPath);
 
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("repoId", repo.getId());
-                m.put("name", repo.getName());
-                m.put("path", repo.getPathWithNamespace());
-                m.put("match", exact ? "exact" : "fuzzy");
+                RepoSummaryVO vo = new RepoSummaryVO();
+                vo.setRepoId(repo.getId());
+                vo.setName(repo.getName());
+                vo.setPath(repo.getPathWithNamespace());
+                vo.setMatch(exact ? "exact" : "fuzzy");
                 if (repo.isArchived()) {
-                    m.put("archived", true);
+                    vo.setArchived(true);
                 }
-                (exact ? exactList : fuzzyList).add(m);
+                (exact ? exactList : fuzzyList).add(vo);
             }
 
-            List<Map<String, Object>> list = exactList.isEmpty() ? fuzzyList : exactList;
+            List<RepoSummaryVO> list = exactList.isEmpty() ? fuzzyList : exactList;
 
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("ok", true);
-            result.put("count", list.size());
-            result.put("items", list);
+            RepoListVO data = new RepoListVO();
+            data.setTotal(list.size());
+            data.setItems(list);
 
             if (list.isEmpty()) {
-                result.put("hint", "没搜到。换成完整路径再试，如 path=1998java/source-admin-new；"
+                data.setHint("没搜到。换成完整路径再试，如 path=1998java/source-admin-new；"
                         + "或确认令牌有「代码管理-代码仓库-只读」权限");
             } else if (exactPath.isEmpty() && exactList.size() > 1) {
                 // 只按名字搜到多个同名仓库：这就是必须带组名的原因
-                result.put("hint", "有 " + exactList.size() + " 个同名仓库，match 都是 exact 但路径不同。"
+                data.setHint("有 " + exactList.size() + " 个同名仓库，match 都是 exact 但路径不同。"
                         + "改用 path=组名/仓库名 指定，别只看名字抄 repoId");
             } else if (exactList.size() > 1) {
-                result.put("hint", "有 " + exactList.size() + " 个仓库路径完全等于 " + exactPath
+                data.setHint("有 " + exactList.size() + " 个仓库路径完全等于 " + exactPath
                         + "，先看 path 字段确认，再抄 repoId");
             } else if (exactList.isEmpty() && !exactPath.isEmpty()) {
-                result.put("hint", "没有路径完全等于 " + exactPath + " 的仓库，下面是同名仓库。"
+                data.setHint("没有路径完全等于 " + exactPath + " 的仓库，下面是同名仓库。"
                         + "云效返回的 path 不一定和页面地址里的组名一致（可能带命名空间 ID），请按 path 字段认");
             } else if (exactList.isEmpty()) {
-                result.put("hint", "都是模糊匹配结果（match=fuzzy），要精确的请传 path=组名/仓库名");
+                data.setHint("都是模糊匹配结果（match=fuzzy），要精确的请传 path=组名/仓库名");
             }
-            return result;
+            return ApiResult.ok(data);
         } catch (Exception e) {
             log.error("查询仓库列表失败", e);
-            return "查询仓库列表失败：" + e.getMessage();
+            return ApiResult.fail("查询仓库列表失败：" + e.getMessage());
         }
     }
 
     /** 不等 60 秒，立刻跑一轮轮询（发卡片） */
     @GetMapping("/scan")
-    public Object scanNow() {
+    public ApiResult<ScanResultVO> scanNow() {
         MergeRequestPoller p = poller.getIfAvailable();
         if (p == null) {
-            return "轮询没开启：把 mergebot.poll.enabled 改成 true";
+            return ApiResult.fail("轮询没开启：把 mergebot.poll.enabled 改成 true");
         }
         try {
             p.scan();
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("ok", true);
-            result.put("已发过卡片的请求", p.snapshot());
-            return result;
+            Map<String, String> snapshot = p.snapshot();
+            ScanResultVO data = new ScanResultVO();
+            data.setSent(snapshot.size());
+            data.setSnapshot(snapshot);
+            return ApiResult.ok(data);
         } catch (Exception e) {
             log.error("手动轮询失败", e);
-            return "轮询失败：" + e.getMessage();
+            return ApiResult.fail("轮询失败：" + e.getMessage());
         }
     }
 
@@ -414,27 +428,36 @@ public class TestController {
      * 免得有人在这份列表里找不到自己的群，误以为是机器人没进群。
      */
     @GetMapping("/chats")
-    public Object chats() {
+    public ApiResult<ChatListVO> chats() {
         try {
             ListChatResp resp = messageService.listChats();
             ListChat[] chats = resp.getData().getItems();
-            if (Boolean.TRUE.equals(resp.getData().getHasMore())) {
-                log.warn("/test/chats 只列出前 {} 个群，其余群未列出（群太多时请直接在飞书客户端看会话 ID）",
-                        chats == null ? 0 : chats.length);
+            int total = chats == null ? 0 : chats.length;
+            boolean hasMore = Boolean.TRUE.equals(resp.getData().getHasMore());
+            if (hasMore) {
+                log.warn("/test/chats 只列出前 {} 个群，其余群未列出（群太多时请直接在飞书客户端看会话 ID）", total);
             }
-            List<Map<String, String>> list = new ArrayList<>();
+
+            List<ChatSummaryVO> items = new ArrayList<>();
             if (chats != null) {
                 for (ListChat chat : chats) {
-                    Map<String, String> m = new LinkedHashMap<>();
-                    m.put("chatId", chat.getChatId());
-                    m.put("name", chat.getName());
-                    list.add(m);
+                    ChatSummaryVO vo = new ChatSummaryVO();
+                    vo.setChatId(chat.getChatId());
+                    vo.setName(chat.getName());
+                    items.add(vo);
                 }
             }
-            return list;
+            ChatListVO data = new ChatListVO();
+            data.setTotal(items.size());
+            data.setItems(items);
+            if (hasMore) {
+                data.setNote("只列出前 " + items.size() + " 个群，其余群未列出；"
+                        + "群太多时请直接在飞书客户端看会话 ID");
+            }
+            return ApiResult.ok(data);
         } catch (Exception e) {
             log.error("查群列表失败", e);
-            return "查群列表失败：" + e.getMessage();
+            return ApiResult.fail("查群列表失败：" + e.getMessage());
         }
     }
 
@@ -447,9 +470,9 @@ public class TestController {
      * 卡片上写着"张三 / feature/demo"，拿去验收会被当成 bug，已经改掉。
      */
     @GetMapping("/card")
-    public Object sendTestCard(@RequestParam(defaultValue = "0") String repo,
-                               @RequestParam(defaultValue = "0") String mr,
-                               @RequestParam(defaultValue = "测试仓库") String name) {
+    public ApiResult<TestCardResultVO> sendTestCard(@RequestParam(defaultValue = "0") String repo,
+                                                    @RequestParam(defaultValue = "0") String mr,
+                                                    @RequestParam(defaultValue = "测试仓库") String name) {
         try {
             boolean real = StringUtils.hasText(repo) && !"0".equals(repo.trim())
                     && StringUtils.hasText(mr) && !"0".equals(mr.trim());
@@ -474,24 +497,22 @@ public class TestController {
             // 不然拿演示卡验证「前端群能不能收到」时会发现它跑去了默认群
             String chatId = chatRouter.chatIdFor(name);
             if (!StringUtils.hasText(chatId)) {
-                Map<String, Object> bad = new LinkedHashMap<>();
-                bad.put("ok", false);
-                bad.put("error", "仓库 " + name + " 没有可用的目标群：未命中任何规则，且没配 feishu.chat-id");
-                return bad;
+                return ApiResult.fail("仓库 " + name
+                        + " 没有可用的目标群：未命中任何规则，且没配 feishu.chat-id");
             }
             String card = cardFactory.approvalCard(name, repo, mr, view, commits, webUrl, false, chatId);
             String messageId = messageService.sendCard(chatId, card);
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("ok", true);
-            result.put("realData", real);
-            result.put("commitCount", commits == null ? 0 : commits.size());
-            result.put("webUrl", webUrl);
-            result.put("messageId", messageId);
-            result.put("cardJson", card);
-            return result;
+
+            TestCardResultVO data = new TestCardResultVO();
+            data.setRealData(real);
+            data.setCommitCount(commits == null ? 0 : commits.size());
+            data.setWebUrl(webUrl);
+            data.setMessageId(messageId);
+            data.setCardJson(card);
+            return ApiResult.ok(data);
         } catch (Exception e) {
             log.error("发测试卡片失败", e);
-            return "发卡片失败：" + e.getMessage();
+            return ApiResult.fail("发卡片失败：" + e.getMessage());
         }
     }
 }

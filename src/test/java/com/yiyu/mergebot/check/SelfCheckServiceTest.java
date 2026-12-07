@@ -3,9 +3,8 @@ package com.yiyu.mergebot.check;
 import com.lark.oapi.service.im.v1.model.ListChat;
 import com.lark.oapi.service.im.v1.model.ListChatResp;
 import com.lark.oapi.service.im.v1.model.ListChatRespBody;
-import com.yiyu.mergebot.check.SelfCheckService.Level;
-import com.yiyu.mergebot.check.SelfCheckService.Report;
-import com.yiyu.mergebot.check.SelfCheckService.Result;
+import com.yiyu.mergebot.check.SelfCheckReport.Level;
+import com.yiyu.mergebot.check.SelfCheckReport.Result;
 import com.yiyu.mergebot.config.FeishuProperties;
 import com.yiyu.mergebot.config.PollProperties;
 import com.yiyu.mergebot.config.YunxiaoProperties;
@@ -13,6 +12,7 @@ import com.yiyu.mergebot.feishu.CardFactory;
 import com.yiyu.mergebot.feishu.FeishuMessageService;
 import com.yiyu.mergebot.feishu.FeishuMessageService.ChatProbe;
 import com.yiyu.mergebot.feishu.FeishuWsRunner;
+import com.yiyu.mergebot.feishu.UserNameDiagnosis;
 import com.yiyu.mergebot.support.WebhookDebugStore;
 import com.yiyu.mergebot.yunxiao.YunxiaoClient;
 import com.yiyu.mergebot.yunxiao.YunxiaoException;
@@ -95,7 +95,7 @@ class SelfCheckServiceTest {
     @Test
     @DisplayName("配置齐全时没有需要修的项")
     void allGood() {
-        Report report = service.run(false);
+        SelfCheckReport report = service.run(false);
 
         assertEquals(0, report.getCounts().get("fail"), "不该有 FAIL：" + service.render(report));
         assertEquals(4, report.getGroups().size());
@@ -107,7 +107,7 @@ class SelfCheckServiceTest {
     void missingSecret() {
         feishuProps.setAppSecret("在这里粘贴 App Secret");
 
-        Report report = service.run(false);
+        SelfCheckReport report = service.run(false);
 
         Result item = find(report, "必填配置项");
         assertEquals(Level.FAIL, item.getLevel());
@@ -170,7 +170,7 @@ class SelfCheckServiceTest {
         probe.setChatErrorCode(230002);
         when(messageService.chatProfile(CHAT_ID)).thenReturn(probe);
 
-        Report report = service.run(false);
+        SelfCheckReport report = service.run(false);
 
         assertEquals(Level.SKIP, find(report, "能查群成员").getLevel());
         assertEquals(Level.SKIP, find(report, "能换出人名").getLevel());
@@ -189,8 +189,11 @@ class SelfCheckServiceTest {
     @DisplayName("群里有真人时自动拿去验通讯录，不需要调用方传 openId")
     void useMemberToProbeContact() {
         when(messageService.chatProfile(CHAT_ID)).thenReturn(healthyProbe("ou_sample"));
-        when(messageService.diagnoseUserName("ou_sample"))
-                .thenReturn(mapOf("success", true, "name", "张三"));
+        UserNameDiagnosis diagnosis = new UserNameDiagnosis();
+        diagnosis.setOpenId("ou_sample");
+        diagnosis.setSuccess(true);
+        diagnosis.setName("张三");
+        when(messageService.diagnoseUserName("ou_sample")).thenReturn(diagnosis);
 
         Result item = find(service.run(false), "能换出人名");
 
@@ -218,7 +221,7 @@ class SelfCheckServiceTest {
         when(messageService.chatProfile(CHAT_ID)).thenThrow(new RuntimeException("也挂了"));
         when(wsRunner.isConnected()).thenReturn(false);
 
-        Report report = service.run(false);
+        SelfCheckReport report = service.run(false);
 
         assertEquals(4, report.getGroups().size());
         assertTrue(report.getCounts().get("fail") > 0);
@@ -257,7 +260,7 @@ class SelfCheckServiceTest {
         feishuProps.setAppSecret("你的 App Secret");
         feishuProps.setChatId("oc_审批群ID");
 
-        Report report = service.run(false);
+        SelfCheckReport report = service.run(false);
 
         Result required = find(report, "必填配置项");
         assertEquals(Level.FAIL, required.getLevel(), required.getDetail());
@@ -272,7 +275,7 @@ class SelfCheckServiceTest {
     @Test
     @DisplayName("没有必须修的项时不能说「最先要修」，否则等于每天发一份假待办")
     void noFakeTodo() {
-        Report report = service.run(false);
+        SelfCheckReport report = service.run(false);
         String text = service.render(report);
 
         // 默认场景下写权限、最近一次推送都是「待确认」，但没有任何 FAIL
@@ -304,7 +307,7 @@ class SelfCheckServiceTest {
         jar.deleteOnExit();
 
         assertEquals(jar.getAbsoluteFile(),
-                SelfCheckService.jarFromClasspath(jar.getAbsolutePath()));
+                RuntimeCheck.jarFromClasspath(jar.getAbsolutePath()));
     }
 
     @Test
@@ -315,13 +318,13 @@ class SelfCheckServiceTest {
         String sep = File.pathSeparator;
 
         // 依赖 jar + 自己的 jar：认错就会把依赖所在目录当成部署目录
-        assertNull(SelfCheckService.jarFromClasspath(jar.getAbsolutePath() + sep + "/tmp/dep.jar"));
+        assertNull(RuntimeCheck.jarFromClasspath(jar.getAbsolutePath() + sep + "/tmp/dep.jar"));
         // 纯 class 目录（IDE 常态）
-        assertNull(SelfCheckService.jarFromClasspath(
+        assertNull(RuntimeCheck.jarFromClasspath(
                 "/work/target/classes" + sep + jar.getAbsolutePath()));
         // 空的
-        assertNull(SelfCheckService.jarFromClasspath(""));
-        assertNull(SelfCheckService.jarFromClasspath(null));
+        assertNull(RuntimeCheck.jarFromClasspath(""));
+        assertNull(RuntimeCheck.jarFromClasspath(null));
     }
 
     @Test
@@ -346,7 +349,7 @@ class SelfCheckServiceTest {
         when(messageService.chatProfile("oc_java")).thenReturn(healthyProbe(null));
         when(messageService.listChats()).thenReturn(listChatResp(CHAT_ID, "oc_java"));
 
-        Report report = service.run(false);
+        SelfCheckReport report = service.run(false);
 
         assertNotNull(find(report, "审批群可访问 · 默认群"));
         assertNotNull(find(report, "审批群可访问 · 1998java/"));
@@ -370,7 +373,7 @@ class SelfCheckServiceTest {
         // 列群列表里也没有这个群：两头都要能看出来
         when(messageService.listChats()).thenReturn(listChatResp(CHAT_ID));
 
-        Report report = service.run(false);
+        SelfCheckReport report = service.run(false);
 
         Result item = find(report, "审批群可访问 · 1998-web/");
         assertEquals(Level.FAIL, item.getLevel());
@@ -390,7 +393,7 @@ class SelfCheckServiceTest {
         when(messageService.chatProfile("oc_web")).thenReturn(healthyProbe(null));
         when(messageService.listChats()).thenReturn(listChatRespWithMore(CHAT_ID));
 
-        Report report = service.run(false);
+        SelfCheckReport report = service.run(false);
 
         Result chats = find(report, "应用凭证、能列群");
         assertTrue(chats.getDetail().contains("只查了前 1 个"), chats.getDetail());
@@ -441,7 +444,7 @@ class SelfCheckServiceTest {
         return resp;
     }
 
-    private Result find(Report report, String title) {
+    private Result find(SelfCheckReport report, String title) {
         return report.getGroups().stream()
                 .flatMap(g -> g.getItems().stream())
                 .filter(r -> title.equals(r.getTitle()))

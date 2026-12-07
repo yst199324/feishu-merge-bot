@@ -4,8 +4,6 @@ import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
-import java.util.LinkedHashMap;
-import java.util.Map;
 
 /**
  * 记住"最近一次收到的 Webhook 长什么样"，供 /test/last-webhook 查看。
@@ -22,7 +20,7 @@ public class WebhookDebugStore {
 
     private static final DateTimeFormatter FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-    private volatile Map<String, Object> latest;
+    private volatile WebhookDebugInfo latest;
 
     /**
      * @param token 收到的 X-Codeup-Token（可能是 null）
@@ -30,19 +28,19 @@ public class WebhookDebugStore {
      * @param note 处理结果说明，比如"已发卡片""报文里取不到 repoId"
      */
     public void record(String token, boolean passed, String note, String raw) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("收到时间", LocalDateTime.now().format(FMT));
-        m.put("token 是否带上来", token != null);
-        m.put("token 是否匹配", passed);
-        m.put("处理结果", note);
-        m.put("报文长度", raw == null ? 0 : raw.length());
-        m.put("报文", raw);
-        this.latest = m;
+        WebhookDebugInfo info = new WebhookDebugInfo();
+        info.setReceivedAt(LocalDateTime.now().format(FMT));
+        info.setTokenPresent(token != null);
+        info.setTokenMatched(passed);
+        info.setResult(note);
+        info.setPayloadLength(raw == null ? 0 : raw.length());
+        info.setPayload(raw);
+        this.latest = info;
     }
 
-    /** @return 最近一条，没有则返回空 Map */
-    public Map<String, Object> latest() {
-        Map<String, Object> v = latest;
-        return v == null ? new LinkedHashMap<>() : v;
+    /** @return 最近一条；还没收到过时返回各字段为空的对象 */
+    public WebhookDebugInfo latest() {
+        WebhookDebugInfo current = latest;
+        return current == null ? new WebhookDebugInfo() : current;
     }
 }

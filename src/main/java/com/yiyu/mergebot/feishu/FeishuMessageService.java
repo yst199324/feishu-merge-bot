@@ -28,7 +28,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -67,6 +66,9 @@ public class FeishuMessageService {
     private final Client client;
     private final FeishuProperties props;
     private final ObjectMapper mapper = new ObjectMapper();
+
+    /** 发送统一走它；本类只保留转发方法，调用方不用改 */
+    private final FeishuSender sender;
 
     /**
      * open_id -> 姓名。
@@ -111,6 +113,7 @@ public class FeishuMessageService {
     public FeishuMessageService(Client client, FeishuProperties props) {
         this.client = client;
         this.props = props;
+        this.sender = new FeishuSender(client);
         this.nameCache = CacheBuilder.newBuilder()
                 .maximumSize(NAME_CACHE_MAX_SIZE)
                 .refreshAfterWrite(NAME_CACHE_TTL_MINUTES, TimeUnit.MINUTES)
@@ -127,88 +130,19 @@ public class FeishuMessageService {
                 });
     }
 
-    /** 发送交互卡片，返回 message_id */
+    /** 发送交互卡片，返回 message_id。实现见 {@link FeishuSender} */
     public String sendCard(String chatId, String cardJson) {
-        try {
-            CreateMessageReq req = CreateMessageReq.newBuilder()
-                    .receiveIdType("chat_id")
-                    .createMessageReqBody(CreateMessageReqBody.newBuilder()
-                            .receiveId(chatId)
-                            .msgType("interactive")
-                            .content(cardJson)
-                            .build())
-                    .build();
-            CreateMessageResp resp = client.im().message().create(req);
-            if (!resp.success()) {
-                throw new IllegalStateException("发卡片失败 code=" + resp.getCode() + " msg=" + resp.getMsg());
-            }
-            return resp.getData().getMessageId();
-        } catch (Exception e) {
-            throw new IllegalStateException("发卡片失败: " + e.getMessage(), e);
-        }
+        return sender.sendCard(chatId, cardJson);
     }
 
-    /**
-     * 发纯文本。
-     *
-     * 内容必须走 JSON 序列化：原先是手写 {"text":"..."}，只把双引号替换掉，
-     * 一旦文本里有换行、反斜杠或制表符，拼出来就是非法 JSON，飞书直接拒收。
-     * 令牌提醒那种多行消息必然带换行，所以这里改掉。
-     */
+    /** 发纯文本到群。实现见 {@link FeishuSender} */
     public void sendText(String chatId, String text) {
-        try {
-            Map<String, String> payload = new HashMap<>();
-            payload.put("text", text);
-            CreateMessageReq req = CreateMessageReq.newBuilder()
-                    .receiveIdType("chat_id")
-                    .createMessageReqBody(CreateMessageReqBody.newBuilder()
-                            .receiveId(chatId)
-                            .msgType("text")
-                            .content(mapper.writeValueAsString(payload))
-                            .build())
-                    .build();
-            client.im().message().create(req);
-        } catch (Exception e) {
-            log.error("发文本失败：{}", e.getMessage());
-        }
+        sender.sendText(chatId, text);
     }
 
-    /**
-     * 给**某个人**发一条纯文本（私聊）。
-     *
-     * 和 {@link #sendText} 只差 receiveIdType：那个往群里发（chat_id），这个往人发（open_id）。
-     *
-     * 为什么返回成功与否：调用方要据此弹不同的提示。发失败却提示"已复制"，
-     * 比干脆不提示更糟——用户会去私聊里找一个根本没有的会话。
-     *
-     * 失败的常见原因：应用可用范围不包含这个人、或对方从没和机器人建立过会话。
-     * 这些都属于"换个方式也能拿到链接"，所以只记 warn 不抛异常。
-     */
+    /** 私聊发纯文本，返回是否成功。实现见 {@link FeishuSender} */
     public boolean sendTextToUser(String openId, String text) {
-        if (!StringUtils.hasText(openId) || !StringUtils.hasText(text)) {
-            return false;
-        }
-        try {
-            Map<String, String> payload = new HashMap<>();
-            payload.put("text", text);
-            CreateMessageReq req = CreateMessageReq.newBuilder()
-                    .receiveIdType("open_id")
-                    .createMessageReqBody(CreateMessageReqBody.newBuilder()
-                            .receiveId(openId)
-                            .msgType("text")
-                            .content(mapper.writeValueAsString(payload))
-                            .build())
-                    .build();
-            CreateMessageResp resp = client.im().message().create(req);
-            if (!resp.success()) {
-                log.warn("私聊发文本失败 openId={} code={} msg={}", openId, resp.getCode(), resp.getMsg());
-                return false;
-            }
-            return true;
-        } catch (Exception e) {
-            log.warn("私聊发文本异常 openId={}：{}", openId, e.getMessage());
-            return false;
-        }
+        return sender.sendTextToUser(openId, text);
     }
 
     /**
@@ -258,11 +192,11 @@ public class FeishuMessageService {
      * 直连飞书接口、不走缓存，把原始返回和"该去做什么"一起给出来。
      * 卡片上显示「未知用户」时，用它一次就能分清是权限没开、人不在可用范围，还是参数传错。
      */
-    public Map<String, Object> diagnoseUserName(String openId) {
-        Map<String, Object> result = new LinkedHashMap<>();
-        result.put("openId", openId);
+    public UserNameDiagnosis diagnoseUserName(String openId) {
+        UserNameDiagnosis result = new UserNameDiagnosis();
+        result.setOpenId(openId);
         if (!StringUtils.hasText(openId)) {
-            result.put("hint", "openId 是空的，没法查");
+            result.setHint("openId 是空的，没法查");
             return result;
         }
         try {
@@ -270,17 +204,17 @@ public class FeishuMessageService {
                     .userId(openId)
                     .userIdType("open_id")
                     .build());
-            result.put("success", resp.success());
-            result.put("code", resp.getCode());
-            result.put("msg", resp.getMsg());
+            result.setSuccess(resp.success());
+            result.setCode(resp.getCode());
+            result.setMsg(resp.getMsg());
             if (resp.success() && resp.getData() != null && resp.getData().getUser() != null) {
-                result.put("name", resp.getData().getUser().getName());
+                result.setName(resp.getData().getUser().getName());
             }
-            result.put("hint", hintOf(resp.getCode(), resp.getMsg()));
+            result.setHint(hintOf(resp.getCode(), resp.getMsg()));
         } catch (Exception e) {
-            result.put("success", false);
-            result.put("error", e.getMessage());
-            result.put("hint", "调接口就抛异常了：先看应用凭证（app-id/app-secret）和网络，再看 error 字段");
+            result.setSuccess(false);
+            result.setError(e.getMessage());
+            result.setHint("调接口就抛异常了：先看应用凭证（app-id/app-secret）和网络，再看 error 字段");
         }
         return result;
     }
