@@ -452,12 +452,12 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
         audit.stepError(step.label(), rootMessage(e), e);
         // 只有"查详情"阶段能确定什么都没发生，才撤销登记。
         // 调过合并接口之后（MERGE_CALLED / CONFIRMING）结果未知，保留登记：
-        // 重试会走 alreadyHandled 按云效真实状态给结论——既不会二次合并，
-        // 卡片也会恢复成待审批，用户照样能立刻再点。
+        // 万一同一个回调被重推、或有人从旧卡片再点，会走 alreadyHandled 按云效真实状态
+        // 给结论，不会再合一次。
+        // 注意这时卡片会被换成失败卡、按钮消失，用户只能去云效核对——这是有意的：
+        // 结果未知时留一个还能点的按钮，等于把二次合并的机会递到他手上。
         if (step == Step.LOADING_MR) {
             idempotent.forget(idemKey);
-        }
-        if (step == Step.LOADING_MR) {
             return fail(resp, audit, MrView.of(null), "失败", "查合并请求详情失败：" + rootMessage(e));
         }
         if (step == Step.CONFIRMING) {
@@ -575,8 +575,9 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
             }
             audit.stepError(step.label(), rootMessage(e), e);
             // 和 doMerge 同一条规矩：只有"查详情"阶段能确定什么都没发生，才撤销登记。
-            // 调过关闭接口之后结果未知，保留登记，重试走 alreadyHandled 按云效真实状态
-            // 给结论——不会盲目再关一次，卡片也会恢复成待审批供重试。
+            // 调过关闭接口之后结果未知，保留登记：回调重推或从旧卡片再点时会走 alreadyHandled
+            // 按云效真实状态给结论，不会盲目再关一次。
+            // 同样，这一步卡片会换成失败卡、按钮消失，用户需去云效核对。
             if (step == Step.LOADING_MR) {
                 idempotent.forget(idemKey);
                 return fail(resp, audit, MrView.of(null), "失败", "查合并请求详情失败：" + rootMessage(e));

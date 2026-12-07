@@ -136,7 +136,7 @@ class CardActionHandlerTest {
     }
 
     @Test
-    @DisplayName("调过合并接口之后失败：保留幂等登记，重试不会二次合并")
+    @DisplayName("调过合并接口之后失败：保留幂等登记，同一个回调再来不会二次合并")
     void mergeFailureAfterWriteKeepsIdempotent() throws Exception {
         when(yunxiao.getChangeRequest(eq(REPO_ID), eq(LOCAL_ID))).thenReturn(mergeableView());
         when(yunxiao.merge(eq(REPO_ID), eq(LOCAL_ID)))
@@ -151,7 +151,7 @@ class CardActionHandlerTest {
     }
 
     @Test
-    @DisplayName("调过关闭接口之后失败：保留幂等登记，重试不会盲目再关一次")
+    @DisplayName("调过关闭接口之后失败：保留幂等登记，重复回调不会盲目再关一次")
     void closeFailureAfterWriteKeepsIdempotent() throws Exception {
         when(yunxiao.getChangeRequest(eq(REPO_ID), eq(LOCAL_ID))).thenReturn(mergeableView());
         when(yunxiao.close(eq(REPO_ID), eq(LOCAL_ID)))
