@@ -296,10 +296,12 @@ public class YunxiaoClient {
         for (JsonNode n : asList(root)) {
             // 服务端已经按 state=opened 过滤过，这里只是兜底：
             // 万一某个版本忽略了 state 参数，返回里带的是 merged/closed，
-            // 也靠 mergeable() 挡掉，不会给已合并的请求再发卡片。
-            // 状态字段缺失时按"待合并"处理——服务端过滤结果就是可信来源。
+            // 也挡掉，不会给已合并的请求再发卡片。
+            //
+            // 只挡终态，不要求 status=待合并：审核中但无冲突的请求同样要发卡
+            // （云效没有强制评审），这一点必须和 Webhook 入口、按钮校验保持同一口径。
             MrView view = MrView.of(n, "TO_BE_MERGED");
-            if (!view.mergeable()) {
+            if (view.isFinished()) {
                 continue;
             }
             String id = firstText(n, "iid", "localId", "id");

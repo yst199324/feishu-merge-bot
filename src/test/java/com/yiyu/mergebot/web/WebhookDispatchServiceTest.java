@@ -119,15 +119,15 @@ class WebhookDispatchServiceTest {
     }
 
     @Test
-    @DisplayName("状态已不是待合并就不发卡，但算处理成功（积压回放时不该刷一屏废卡）")
-    void notMergeableSkipped() throws Exception {
+    @DisplayName("已终结（已合并/已关闭）不发卡：积压回放时不该刷一屏废卡")
+    void finishedSkipped() throws Exception {
         when(client.getChangeRequest(anyString(), anyString())).thenReturn(view("MERGED"));
 
         DispatchResult result = service.dispatch(payload("open"), DELIVERY);
 
         verify(sender, never()).sendCard(anyString(), anyString());
         assertEquals(DispatchResult.Outcome.DONE, result.getOutcome());
-        assertTrue(result.getNote().contains("不是待合并"), result.getNote());
+        assertTrue(result.getNote().contains("已终结"), result.getNote());
     }
 
     @Test
@@ -226,27 +226,42 @@ class WebhookDispatchServiceTest {
     }
 
     @Test
-    @DisplayName("update 但状态还是审核中（冲突没解决）：不发卡，等下一次——发了也是点了合不了的废卡")
-    void updateSkippedWhenStillUnderReview() throws Exception {
-        when(client.getChangeRequest(anyString(), anyString())).thenReturn(view("UNDER_REVIEW"));
+    @DisplayName("审核中但无冲突：要发卡——云效没强制评审，飞书上点合并能直接合，别被流程状态挡住")
+    void underReviewWithoutConflictSendsCard() throws Exception {
+        when(client.getChangeRequest(anyString(), anyString()))
+                .thenReturn(view("UNDER_REVIEW", "NO_CONFLICT"));
 
-        DispatchResult result = service.dispatch(payload("update"), "dlv-update-2");
+        DispatchResult result = service.dispatch(payload("update"), "dlv-ur-1");
 
-        verify(sender, never()).sendCard(anyString(), anyString());
+        verify(sender, times(1)).sendCard(anyString(), anyString());
         assertEquals(DispatchResult.Outcome.DONE, result.getOutcome());
-        assertTrue(result.getNote().contains("不是待合并"), result.getNote());
     }
 
     @Test
-    @DisplayName("状态不对被跳过时不能占掉「已发过」名额：解冲突后再推 update 必须能发出来")
-    void slotNotConsumedWhenStatusSkipped() throws Exception {
-        when(client.getChangeRequest(anyString(), anyString())).thenReturn(view("UNDER_REVIEW"));
-        service.dispatch(payload("update"), "dlv-slot-1");
+    @DisplayName("还有代码冲突：不发卡，等提交人解决——发了也是点不动的卡")
+    void conflictSkipped() throws Exception {
+        when(client.getChangeRequest(anyString(), anyString()))
+                .thenReturn(view("UNDER_REVIEW", "HAS_CONFLICT"));
+
+        DispatchResult result = service.dispatch(payload("update"), "dlv-cf-1");
+
+        verify(sender, never()).sendCard(anyString(), anyString());
+        assertEquals(DispatchResult.Outcome.DONE, result.getOutcome());
+        assertTrue(result.getNote().contains("冲突"), result.getNote());
+    }
+
+    @Test
+    @DisplayName("冲突跳过不占「已发过」名额：解冲突后再推 update 必须能发出来")
+    void conflictSkipDoesNotConsumeSlot() throws Exception {
+        when(client.getChangeRequest(anyString(), anyString()))
+                .thenReturn(view("UNDER_REVIEW", "HAS_CONFLICT"));
+        service.dispatch(payload("update"), "dlv-cf-2");
         verify(sender, never()).sendCard(anyString(), anyString());
 
         // 冲突解决，同一条请求再推一次（投递编号不同，请求还是那一条）
-        when(client.getChangeRequest(anyString(), anyString())).thenReturn(view("TO_BE_MERGED"));
-        service.dispatch(payload("update"), "dlv-slot-2");
+        when(client.getChangeRequest(anyString(), anyString()))
+                .thenReturn(view("UNDER_REVIEW", "NO_CONFLICT"));
+        service.dispatch(payload("update"), "dlv-cf-3");
 
         verify(sender, times(1)).sendCard(anyString(), anyString());
     }
@@ -289,6 +304,35 @@ class WebhookDispatchServiceTest {
         verify(sender, times(2)).sendCard(anyString(), anyString());
     }
 
+    @Test
+    @DisplayName("reopen 投递被重推：不能把刚写好的发卡记录清掉，否则后面一条 update 会再发一张")
+    void repeatedReopenDoesNotResend() {
+        service.dispatch(payload("open"), "dlv-ro-1");
+        service.dispatch(payload("reopen"), "dlv-ro-2");
+        // 云效把同一条 reopen 投递又推了一次：应当在投递去重那步就挡住，
+        // 不能因为"又要重开"把 cardKey 再清一遍
+        service.dispatch(payload("reopen"), "dlv-ro-2");
+
+        verify(sender, times(2)).sendCard(anyString(), anyString());
+
+        DispatchResult after = service.dispatch(payload("update"), "dlv-ro-3");
+        assertEquals(DispatchResult.Outcome.IGNORED, after.getOutcome());
+        verify(sender, times(2)).sendCard(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("去重命中后要把投递标完成：同一条投递重推时不再白查一次云效详情")
+    void ignoredDeliveryIsMarkedDone() {
+        service.dispatch(payload("open"), "dlv-ig-1");
+        // 这条 update 会命中"已经发过卡片"，返回 IGNORED
+        service.dispatch(payload("update"), "dlv-ig-2");
+
+        // 同一条 update 投递重推：应该停在投递去重，不再调详情接口
+        DispatchResult again = service.dispatch(payload("update"), "dlv-ig-2");
+        assertEquals(DispatchResult.Outcome.IGNORED, again.getOutcome());
+        verify(client, times(2)).getChangeRequest(anyString(), anyString());
+    }
+
     /** 只保留判断要用到的字段，跟真实报文结构一致（新版：local_id + target_project_id） */
     private String payload(String action) {
         return "{"
@@ -311,10 +355,20 @@ class WebhookDispatchServiceTest {
      * @param status 传 null 表示云效返回里压根没有状态字段（字段改名那种事故）
      */
     private MrView view(String status) throws Exception {
-        String json = status == null
-                ? "{\"title\":\"测试\",\"sourceBranch\":\"dev\",\"targetBranch\":\"test\"}"
-                : "{\"title\":\"测试\",\"sourceBranch\":\"dev\",\"targetBranch\":\"test\","
-                + "\"status\":\"" + status + "\"}";
-        return MrView.of(mapper.readTree(json));
+        return view(status, null);
+    }
+
+    /** @param conflictCheckStatus NO_CONFLICT / HAS_CONFLICT / CHECKING / FAILED；null 表示字段缺失 */
+    private MrView view(String status, String conflictCheckStatus) throws Exception {
+        StringBuilder json = new StringBuilder(
+                "{\"title\":\"测试\",\"sourceBranch\":\"dev\",\"targetBranch\":\"test\"");
+        if (status != null) {
+            json.append(",\"status\":\"").append(status).append("\"");
+        }
+        if (conflictCheckStatus != null) {
+            json.append(",\"conflictCheckStatus\":\"").append(conflictCheckStatus).append("\"");
+        }
+        json.append("}");
+        return MrView.of(mapper.readTree(json.toString()));
     }
 }

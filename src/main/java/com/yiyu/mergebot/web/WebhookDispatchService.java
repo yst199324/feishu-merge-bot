@@ -158,13 +158,7 @@ public class WebhookDispatchService {
         }
 
         // 请求被重新打开 = 要重新走一遍审批，清掉"已发过卡"的记录，让它能再发一张。
-        // 不这样的话，关闭后重开的请求会被上一轮的记录永久挡住，群里再也看不到它。
-        String action = text(attrs, "action", "state");
-        if ("reopen".equals(action) || "reopened".equals(action)) {
-            idempotent.forget(cardKeyOf(repoId, localId));
-            log.info("合并请求被重新打开，清除发卡记录以便重新提醒 repo={} mr={}", repoId, localId);
-        }
-
+        // 具体在哪一步清见 processDelivery 里的说明（必须在投递去重之后）。
         return processDelivery(root, attrs, repoId, localId, deliveryId);
     }
 
@@ -222,12 +216,25 @@ public class WebhookDispatchService {
             return DispatchResult.ignored("跳过：这条投递已经发过卡片了 delivery=" + deliveryId);
         }
 
+        // 请求被重新打开 = 要重新走一遍审批，清掉"已发过卡"的记录，让它能再发一张。
+        // 不这样的话，关闭后重开的请求会被上一轮的记录永久挡住，群里再也看不到它。
+        //
+        // 位置有讲究：必须放在**投递级去重之后**。放前面的话，同一条 reopen 投递
+        // 被云效重推时会再清一次，把上一次刚写好的"已发卡"记录删掉，
+        // 之后随便来一条 update 就又发一张卡——同一条请求收到两张。
+        String action = text(attrs, "action", "state");
+        if ("reopen".equals(action) || "reopened".equals(action)) {
+            idempotent.forget(cardKeyOf(repoId, localId));
+            log.info("合并请求被重新打开，清除发卡记录以便重新提醒 repo={} mr={}", repoId, localId);
+        }
+
         DispatchResult result = pushCardAndClassify(root, attrs, repoId, localId, deliveryId, dedupKey);
-        if (result.getOutcome() == DispatchResult.Outcome.DONE) {
-            // 关门的时机放在这里，是因为它同时覆盖了两种"处理完了"：
-            //  1. 真的发了卡片；
-            //  2. 发卡前状态复查发现"状态不是待合并"而跳过——这条也确实不用再处理了。
-            // 两种都返回 DONE，所以按结论判断比按代码路径判断更不容易漏。
+        if (result.getOutcome() == DispatchResult.Outcome.DONE
+                || result.getOutcome() == DispatchResult.Outcome.IGNORED) {
+            // 两种都是确定性结论，都该关门：
+            //  1. DONE：真发了卡片，或状态复查发现不用发（已终结/有冲突）；
+            //  2. IGNORED：这条请求之前已经发过卡片（去重命中）。
+            // 第二种如果不关门，同一条投递每次重推都要白查一次云效详情。
             // 失败路径不标完成：pushCardAndClassify 里已经 forget 掉，重投会重新走一遍。
             idempotent.markDone(dedupKey);
         }
@@ -344,7 +351,7 @@ public class WebhookDispatchService {
         // 发卡前先看一眼状态：积压回放时，一大半请求早就被人处理掉了，
         // 再发卡只会刷屏。判断放在这里（拿到详情之后、查提交和链接之前），
         // 状态不对就立刻返回，省掉后面两次无谓的云效接口调用。
-        DispatchResult skipped = skipUnlessMergeable(mr, repoId, localId);
+        DispatchResult skipped = skipUnlessSendable(mr, repoId, localId);
         if (skipped != null) {
             return skipped;
         }
@@ -407,27 +414,36 @@ public class WebhookDispatchService {
     }
 
     /**
-     * 发卡前的状态复查：只给"待合并"的发卡（设计文档 14.1）。
+     * 发卡前的复查：只挡"确定没戏"的两种，其余一律发。
      *
-     * 不做会怎样：合并项目停机三小时、积压 40 条，恢复后全部发卡，
-     * 而里面大部分早已被合并或关闭，群里瞬间出现 40 张没用的卡。
+     * <p>挡的两种：</p>
+     * <ul>
+     *   <li><b>已终结</b>（已合并 / 已关闭）。不挡的话，停机三小时积压 40 条，
+     *       恢复后全部发卡，而里面大部分早就被人处理掉了，群里瞬间 40 张废卡。</li>
+     *   <li><b>明确有代码冲突</b>（conflictCheckStatus=HAS_CONFLICT）。
+     *       这时云效不让合，发了也是一张点不动的卡，等提交人解决后那次 update 再发。</li>
+     * </ul>
      *
-     * ⚠️ 兜底比省事更重要：**只有明确拿到状态、且状态不是待合并，才跳过**。
-     * 状态为空时一律照常发卡。原因是这个项目在字段映射上踩过坑
-     * （新版报文把 iid 改成 local_id、仓库 ID 换了位置），如果哪天状态字段也变了，
-     * 白名单会把"读不到状态"当成"不是待合并"，结果是所有卡片静默不发，
-     * 日志里还写着"不是待合并，已跳过"，看起来完全正常——这种故障比丢一张卡难查十倍。
-     * 宁可多发一张废卡（人一眼就能看见），也不能静默全停。
+     * <p><b>不再看 status 是不是 TO_BE_MERGED。</b>2026-12-08 的 #82 暴露了这个问题：
+     * 创建时因为有冲突，流程状态停在 UNDER_REVIEW；解冲突后冲突没了，但流程状态
+     * 并不会立刻变回 TO_BE_MERGED（要等有人点评审）。按旧逻辑，这张卡永远发不出来。
+     * 而云效并没有强制评审——飞书上点合并能直接合。</p>
+     *
+     * <p>取舍按项目一贯的原则：<b>宁可偶尔多发一张，也不能静默漏发</b>。
+     * 所以"审核中""冲突检测中""开发中"都放行，只有确定的终态和确定的冲突才拦。</p>
      *
      * @return 需要跳过时返回 DONE（"这条不需要处理了"，对云效和队列都算成功）；照常发卡返回 null
      */
-    private DispatchResult skipUnlessMergeable(MrView mr, String repoId, String localId) {
-        String status = mr.getStatus();
-        if (!StringUtils.hasText(status) || mr.mergeable()) {
-            return null;
+    private DispatchResult skipUnlessSendable(MrView mr, String repoId, String localId) {
+        if (mr.isFinished()) {
+            log.info("合并请求已终结，跳过发卡 repo={} mr={} 状态={}", repoId, localId, mr.getStatus());
+            return DispatchResult.done("跳过：当前状态 " + mr.getStatus() + "，已终结");
         }
-        log.info("状态不是待合并，跳过发卡 repo={} mr={} 状态={}", repoId, localId, status);
-        return DispatchResult.done("跳过：当前状态 " + status + "，不是待合并");
+        if (mr.hasConflict()) {
+            log.info("还有代码冲突，跳过发卡 repo={} mr={} 状态={}", repoId, localId, mr.getStatus());
+            return DispatchResult.done("跳过：还有代码冲突，等提交人解决后再提醒");
+        }
+        return null;
     }
 
     /**

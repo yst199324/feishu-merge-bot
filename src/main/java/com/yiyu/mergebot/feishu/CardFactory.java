@@ -198,7 +198,9 @@ public class CardFactory {
     private Map<String, Object> actionButtons(String repoName, String repoId, String localId,
                                               MrView mr, String commitLine, String url) {
         boolean finished = mr.isFinished();
-        boolean canMerge = !finished && mr.mergeable() && !mr.hasConflict() && mr.isAllRequirementsPass();
+        // 不再要求 status=TO_BE_MERGED：审核中但无冲突、卡点也过了的请求，云效允许直接合。
+        // 只按"终态 / 冲突 / 卡点"三个确定条件判断按钮状态，和点按钮时的校验保持同一口径。
+        boolean canMerge = !finished && !mr.hasConflict() && mr.isAllRequirementsPass();
         String tips = finished
                 ? "合并请求已" + (mr.isClosed() ? "关闭" : "合并") + "，不能再操作"
                 : "存在冲突或卡点未通过，不能合并。点拒绝或让提交人处理";

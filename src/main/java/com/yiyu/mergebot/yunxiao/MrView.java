@@ -105,7 +105,7 @@ public class MrView {
      *
      * 场景：列表接口已经按 state=opened 过滤过了，但某些版本的返回体里
      * 压根不带状态字段。这时我们**确定**这条一定是待合并，用兜底值补上，
-     * 否则 mergeable() 判 false，卡片会显示成"不能合并"。
+     * 让卡片上显示的状态文案不至于变成空白。
      */
     public static MrView of(JsonNode n, String statusFallback) {
         return new MrView(n == null ? com.fasterxml.jackson.databind.node.JsonNodeFactory.instance.objectNode() : n,
@@ -117,7 +117,17 @@ public class MrView {
         return v == null || v.isNull() ? "" : v.asText();
     }
 
-    /** 是否还处于"可以合并"的状态 */
+    /**
+     * 流程状态是不是"待合并"（status == TO_BE_MERGED）。
+     *
+     * <p>⚠️ <b>不要用它判断"能不能合并"。</b>2026-12-08 的 1998-web/webManage#82 就是教训：
+     * 有冲突时云效把流程状态挂在 UNDER_REVIEW，解冲突后也不会立刻回到 TO_BE_MERGED，
+     * 但云效其实允许直接合。拿这个方法判断，会把一条本来能合的请求一直挡在外面。</p>
+     *
+     * <p>判断能不能合并请组合使用：{@link #isFinished()}（终态不能合）、
+     * {@link #hasConflict()}（有冲突不能合）、{@link #isAllRequirementsPass()}（卡点没过不能合）。
+     * 发卡、按钮置灰、点合并前的校验都用这三个，口径必须一致。</p>
+     */
     public boolean mergeable() {
         return "TO_BE_MERGED".equals(status);
     }

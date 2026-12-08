@@ -515,7 +515,9 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
      * 不会出现"一处加了、另一处忘了"。
      */
     private String notMergeableReason(MrView mr) {
-        if (!mr.mergeable()) {
+        // 不再要求 status=TO_BE_MERGED：云效没有强制评审时，审核中的请求也能直接合。
+        // 只拦"确定不能合"的三种：已终结、有冲突、云效的合并卡点没过。
+        if (mr.isFinished()) {
             return "状态已变化，当前是 " + mr.getStatus() + "，不能再合并";
         }
         if (mr.hasConflict()) {
