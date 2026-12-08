@@ -48,11 +48,34 @@ import java.util.Set;
 public class WebhookDispatchService {
 
     /**
-     * 只有这些动作需要打扰你：新建、重新打开。更新（推新代码）不重复提醒。
-     * 老版报文没有 action 字段，只能用 state 的 opened/reopened，两种写法都收。
+     * 哪些动作值得看一眼。
+     *
+     * <p>原来只放 open / reopen，理由是"推新代码不该重复提醒"。但这条一刀切掉了
+     * 一个真实场景：**创建时因为有冲突被跳过、后来把冲突解决了**。那一次推送的
+     * action 是 update，被挡在门外，于是这条请求再也等不到卡片——直到有人去云效
+     * 手动操作。2026-12-08 的 1998-web/webManage#82 就是这么丢的。</p>
+     *
+     * <p>现在放 update 和 accept 进来，但**不靠它们决定发不发**：真正的判断仍然在
+     * 状态复查那一步（详情接口 status 必须是待合并）。所以推代码引起的 update
+     * 只要状态还是待合并、且这条请求没发过卡，才会发；已经发过卡的由
+     * "一条请求只发一张"挡住，不会因为反复推代码而刷屏。</p>
+     *
+     * <p>accept 是评审通过的动作：有些分支配了评审卡点，通过后状态才变成待合并，
+     * 那一刻的推送如果被丢掉，卡片同样永远出不来。</p>
+     *
+     * <p>老版报文没有 action 字段，只能用 state 的取值，两种写法都收。</p>
      */
     private static final Set<String> NOTIFY_ACTIONS = new HashSet<>(Arrays.asList(
-            "open", "reopen", "opened", "reopened"));
+            "open", "reopen", "opened", "reopened",
+            "update", "accept", "accepted", "updated"));
+
+    /**
+     * "一条合并请求只发一张卡"的有效期。
+     *
+     * 覆盖一条请求从创建到被处理的正常周期（几小时到几天）。7 天足够长，
+     * 又不会让内存里的记录无限堆积——一天几十条事件，7 天也就几百条。
+     */
+    private static final long CARD_ONCE_TTL_MILLIS = 7 * 24 * 3600 * 1000L;
 
     private final FeishuProperties feishuProps;
     private final YunxiaoClient yunxiaoClient;
@@ -132,6 +155,14 @@ public class WebhookDispatchService {
             log.warn("报文里取不到 repoId / localId，请按真实报文调整字段映射。报文: {}", raw);
             return DispatchResult.permanentFail("失败：取不到 repoId=" + repoId + " localId=" + localId
                     + "。看报文里的 object_attributes 再核对字段映射");
+        }
+
+        // 请求被重新打开 = 要重新走一遍审批，清掉"已发过卡"的记录，让它能再发一张。
+        // 不这样的话，关闭后重开的请求会被上一轮的记录永久挡住，群里再也看不到它。
+        String action = text(attrs, "action", "state");
+        if ("reopen".equals(action) || "reopened".equals(action)) {
+            idempotent.forget(cardKeyOf(repoId, localId));
+            log.info("合并请求被重新打开，清除发卡记录以便重新提醒 repo={} mr={}", repoId, localId);
         }
 
         return processDelivery(root, attrs, repoId, localId, deliveryId);
@@ -241,9 +272,9 @@ public class WebhookDispatchService {
         }
         String action = text(root.path("object_attributes"), "action", "state");
         if (!NOTIFY_ACTIONS.contains(action)) {
-            log.info("忽略合并请求动作: action={}（只处理 open/reopen）", action);
+            log.info("忽略合并请求动作: action={}（不关心关闭/合并这类终态动作）", action);
             return DispatchResult.ignored("忽略：action=" + action
-                    + "（只处理 open/reopen，update 不重复提醒）");
+                    + "（关闭、合并等终态动作不需要发卡）");
         }
         return null;
     }
@@ -318,27 +349,61 @@ public class WebhookDispatchService {
             return skipped;
         }
 
-        List<CommitItem> commits;
-        boolean latestOnly = false;
-        CommitItem lastCommit = usePayloadCommit ? lastCommitOf(attrs, root) : null;
-        if (lastCommit != null) {
-            commits = Collections.singletonList(lastCommit);
-            latestOnly = true;
-        } else {
-            // 报文没带（老版报文 / 配置关掉了）才回落到接口，查不到就返回空列表，不影响发卡片
-            commits = yunxiaoClient.commitsFor(repoId, mr.getSourceBranch(), mr.getTargetBranch());
+        // 一条合并请求只发一张卡。
+        //
+        // 位置很关键：必须放在状态复查**之后**。状态不对时不能先占名额，
+        // 否则「创建时有冲突被跳过、解冲突后状态变待合并」这条路径上，
+        // 真正该发的那一次会被自己的记录挡住，卡片永远出不来。
+        //
+        // 放开发 update/accept 之后，同一条请求会因为推代码、评审通过被推很多次，
+        // 全靠这里兜住才不刷屏。判断用的是"仓库+请求编号"，和投递编号无关——
+        // 同一条请求换多少次投递编号都只发一张。
+        String cardKey = cardKeyOf(repoId, localId);
+        IdempotentStore.Claim cardClaim = idempotent.claim(cardKey, CARD_ONCE_TTL_MILLIS);
+        if (cardClaim == IdempotentStore.Claim.DONE) {
+            log.info("这条请求已经发过卡片，跳过 repo={} mr={}", repoId, localId);
+            return DispatchResult.ignored("跳过：这条请求已经发过卡片 repo=" + repoId
+                    + " mr=" + localId + "（同一条请求只提醒一次）");
+        }
+        if (cardClaim == IdempotentStore.Claim.IN_FLIGHT) {
+            log.info("这条请求的卡片正在发送中，本次不重复 repo={} mr={}", repoId, localId);
+            return DispatchResult.inFlight("处理中：这条请求的卡片正在发送，稍后重推会得到明确结论");
         }
 
-        String webUrl = webUrlOf(attrs, repoName, localId, mr);
-        String card = cardFactory.approvalCard(repoName, repoId, localId, mr, commits,
-                webUrl, latestOnly, chatId);
-        String messageId = sender.sendCard(chatId, card);
-        log.info("已推送审批卡片 repo={} mr={} 投递={} 提交数={} 来源={} 群={} messageId={}",
-                repoId, localId, deliveryId, commits.size(),
-                latestOnly ? "报文 last_commit" : "比较分支接口", chatId, messageId);
-        return DispatchResult.done("成功：已发卡片 repo=" + repoId + " mr=" + localId + " 投递=" + deliveryId
-                + " 提交数=" + commits.size()
-                + " 提交来源=" + (latestOnly ? "报文" : "接口") + " messageId=" + messageId);
+        try {
+            List<CommitItem> commits;
+            boolean latestOnly = false;
+            CommitItem lastCommit = usePayloadCommit ? lastCommitOf(attrs, root) : null;
+            if (lastCommit != null) {
+                commits = Collections.singletonList(lastCommit);
+                latestOnly = true;
+            } else {
+                // 报文没带（老版报文 / 配置关掉了）才回落到接口，查不到就返回空列表，不影响发卡片
+                commits = yunxiaoClient.commitsFor(repoId, mr.getSourceBranch(), mr.getTargetBranch());
+            }
+
+            String webUrl = webUrlOf(attrs, repoName, localId, mr);
+            String card = cardFactory.approvalCard(repoName, repoId, localId, mr, commits,
+                    webUrl, latestOnly, chatId);
+            String messageId = sender.sendCard(chatId, card);
+            idempotent.markDone(cardKey);
+            log.info("已推送审批卡片 repo={} mr={} 投递={} 提交数={} 来源={} 群={} messageId={}",
+                    repoId, localId, deliveryId, commits.size(),
+                    latestOnly ? "报文 last_commit" : "比较分支接口", chatId, messageId);
+            return DispatchResult.done("成功：已发卡片 repo=" + repoId + " mr=" + localId + " 投递=" + deliveryId
+                    + " 提交数=" + commits.size()
+                    + " 提交来源=" + (latestOnly ? "报文" : "接口") + " messageId=" + messageId);
+        } catch (RuntimeException e) {
+            // 发卡没成功就要撤销这个名额，否则这条请求下次被推过来会被当成"已发过"，
+            // 卡片再也没机会补发。只撤自己的键，投递级的 dedupKey 由外层统一处理。
+            idempotent.forget(cardKey);
+            throw e;
+        }
+    }
+
+    /** "一条请求只发一张卡"的键：和投递编号无关，同一条请求换几次投递都是同一个键 */
+    private String cardKeyOf(String repoId, String localId) {
+        return "card:" + repoId + ":" + localId;
     }
 
     /**

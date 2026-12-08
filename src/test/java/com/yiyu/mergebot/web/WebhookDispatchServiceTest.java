@@ -214,6 +214,81 @@ class WebhookDispatchServiceTest {
         assertEquals(1, done, "只能有一个线程真正处理，其余必须判成处理中或已完成");
     }
 
+    @Test
+    @DisplayName("解冲突后推代码（update）：状态已变成待合并，就该发卡——原来这个动作被入口过滤，卡片永远出不来")
+    void updateSendsCardWhenMergeable() throws Exception {
+        when(client.getChangeRequest(anyString(), anyString())).thenReturn(view("TO_BE_MERGED"));
+
+        DispatchResult result = service.dispatch(payload("update"), "dlv-update-1");
+
+        verify(sender, times(1)).sendCard(anyString(), anyString());
+        assertEquals(DispatchResult.Outcome.DONE, result.getOutcome());
+    }
+
+    @Test
+    @DisplayName("update 但状态还是审核中（冲突没解决）：不发卡，等下一次——发了也是点了合不了的废卡")
+    void updateSkippedWhenStillUnderReview() throws Exception {
+        when(client.getChangeRequest(anyString(), anyString())).thenReturn(view("UNDER_REVIEW"));
+
+        DispatchResult result = service.dispatch(payload("update"), "dlv-update-2");
+
+        verify(sender, never()).sendCard(anyString(), anyString());
+        assertEquals(DispatchResult.Outcome.DONE, result.getOutcome());
+        assertTrue(result.getNote().contains("不是待合并"), result.getNote());
+    }
+
+    @Test
+    @DisplayName("状态不对被跳过时不能占掉「已发过」名额：解冲突后再推 update 必须能发出来")
+    void slotNotConsumedWhenStatusSkipped() throws Exception {
+        when(client.getChangeRequest(anyString(), anyString())).thenReturn(view("UNDER_REVIEW"));
+        service.dispatch(payload("update"), "dlv-slot-1");
+        verify(sender, never()).sendCard(anyString(), anyString());
+
+        // 冲突解决，同一条请求再推一次（投递编号不同，请求还是那一条）
+        when(client.getChangeRequest(anyString(), anyString())).thenReturn(view("TO_BE_MERGED"));
+        service.dispatch(payload("update"), "dlv-slot-2");
+
+        verify(sender, times(1)).sendCard(anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("同一条请求被推多次 update：只发一张卡，不会因为反复推代码而刷屏")
+    void repeatedUpdatesSendOnlyOnce() {
+        service.dispatch(payload("update"), "dlv-dup-1");
+        DispatchResult second = service.dispatch(payload("update"), "dlv-dup-2");
+
+        verify(sender, times(1)).sendCard(anyString(), anyString());
+        assertEquals(DispatchResult.Outcome.IGNORED, second.getOutcome());
+        assertTrue(second.getNote().contains("已经发过卡片"), second.getNote());
+    }
+
+    @Test
+    @DisplayName("关闭后重新打开（reopen）：清掉发卡记录，能重新发一张——否则这条请求群里永远看不到")
+    void reopenSendsAgainAfterClose() {
+        service.dispatch(payload("open"), "dlv-re-1");
+        verify(sender, times(1)).sendCard(anyString(), anyString());
+
+        DispatchResult reopened = service.dispatch(payload("reopen"), "dlv-re-2");
+
+        verify(sender, times(2)).sendCard(anyString(), anyString());
+        assertEquals(DispatchResult.Outcome.DONE, reopened.getOutcome());
+    }
+
+    @Test
+    @DisplayName("发卡失败要撤掉「已发过」名额：下次推过来还能补发，不能永久卡死")
+    void sendFailureReleasesCardSlot() {
+        when(sender.sendCard(anyString(), anyString()))
+                .thenThrow(new IllegalStateException("发卡片失败: 飞书接口超时"))
+                .thenReturn("om_ok");
+
+        DispatchResult first = service.dispatch(payload("update"), "dlv-fail-1");
+        assertEquals(DispatchResult.Outcome.RETRYABLE, first.getOutcome());
+
+        DispatchResult second = service.dispatch(payload("update"), "dlv-fail-2");
+        assertEquals(DispatchResult.Outcome.DONE, second.getOutcome());
+        verify(sender, times(2)).sendCard(anyString(), anyString());
+    }
+
     /** 只保留判断要用到的字段，跟真实报文结构一致（新版：local_id + target_project_id） */
     private String payload(String action) {
         return "{"
