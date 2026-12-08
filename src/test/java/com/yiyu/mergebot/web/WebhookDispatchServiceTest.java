@@ -333,6 +333,34 @@ class WebhookDispatchServiceTest {
         verify(client, times(2)).getChangeRequest(anyString(), anyString());
     }
 
+    @Test
+    @DisplayName("开发中的请求不发卡：提交人还没打算让人合，发了只是打扰")
+    void underDevelopmentSkipped() throws Exception {
+        when(client.getChangeRequest(anyString(), anyString()))
+                .thenReturn(view("UNDER_DEV", "NO_CONFLICT"));
+
+        DispatchResult result = service.dispatch(payload("open"), "dlv-dev-1");
+
+        verify(sender, never()).sendCard(anyString(), anyString());
+        assertEquals(DispatchResult.Outcome.DONE, result.getOutcome());
+        assertTrue(result.getNote().contains("开发中"), result.getNote());
+    }
+
+    @Test
+    @DisplayName("开发中不占名额：取消开发中后再推一次，要能发出来")
+    void underDevelopmentSkipDoesNotConsumeSlot() throws Exception {
+        when(client.getChangeRequest(anyString(), anyString()))
+                .thenReturn(view("UNDER_DEV", "NO_CONFLICT"));
+        service.dispatch(payload("update"), "dlv-dev-2");
+        verify(sender, never()).sendCard(anyString(), anyString());
+
+        when(client.getChangeRequest(anyString(), anyString()))
+                .thenReturn(view("UNDER_REVIEW", "NO_CONFLICT"));
+        service.dispatch(payload("update"), "dlv-dev-3");
+
+        verify(sender, times(1)).sendCard(anyString(), anyString());
+    }
+
     /** 只保留判断要用到的字段，跟真实报文结构一致（新版：local_id + target_project_id） */
     private String payload(String action) {
         return "{"

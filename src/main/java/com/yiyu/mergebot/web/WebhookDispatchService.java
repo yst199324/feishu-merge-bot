@@ -439,6 +439,12 @@ public class WebhookDispatchService {
             log.info("合并请求已终结，跳过发卡 repo={} mr={} 状态={}", repoId, localId, mr.getStatus());
             return DispatchResult.done("跳过：当前状态 " + mr.getStatus() + "，已终结");
         }
+        if (mr.isUnderDevelopment()) {
+            // 开发中（云效 UNDER_DEV / 标题带 [WIP]）：提交人还没打算让人合，发卡只会打扰审批人。
+            // 这不是终态，之后取消开发中会再推一次，那时按正常流程发。
+            log.info("合并请求还在开发中，跳过发卡 repo={} mr={} 状态={}", repoId, localId, mr.getStatus());
+            return DispatchResult.done("跳过：还在开发中，等提交人标记完成后再说");
+        }
         if (mr.hasConflict()) {
             log.info("还有代码冲突，跳过发卡 repo={} mr={} 状态={}", repoId, localId, mr.getStatus());
             return DispatchResult.done("跳过：还有代码冲突，等提交人解决后再提醒");

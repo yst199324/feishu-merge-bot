@@ -520,6 +520,9 @@ public class CardActionHandler extends P2CardActionTriggerHandler {
         if (mr.isFinished()) {
             return "状态已变化，当前是 " + mr.getStatus() + "，不能再合并";
         }
+        if (mr.isUnderDevelopment()) {
+            return "这条请求还在开发中，提交人取消「开发中」之后才能合";
+        }
         if (mr.hasConflict()) {
             return "存在代码冲突，必须由提交人自己解决，审批人不能代解";
         }

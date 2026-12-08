@@ -66,6 +66,17 @@ class MrViewTest {
     }
 
     @Test
+    @DisplayName("开发中要认两种写法：云效的 UNDER_DEV 和归一化出来的 DRAFT")
+    void underDevelopmentDetection() throws Exception {
+        assertTrue(of("{\"status\":\"UNDER_DEV\"}").isUnderDevelopment());
+        assertTrue(of("{\"state\":\"draft\"}").isUnderDevelopment());
+        assertFalse(of("{\"status\":\"UNDER_REVIEW\"}").isUnderDevelopment());
+        assertFalse(of("{\"status\":\"TO_BE_MERGED\"}").isUnderDevelopment());
+        // 状态字段缺失时不能误判成开发中，否则卡片会静默全停
+        assertFalse(of("{}").isUnderDevelopment());
+    }
+
+    @Test
     @DisplayName("内容指纹随提交数变化——推了新代码才会重发卡片")
     void fingerprintChangesWithAhead() throws Exception {
         String one = of("{\"sourceBranch\":\"dev\",\"title\":\"t\",\"ahead\":1,\"behind\":0,\"updatedAt\":\"x\"}")

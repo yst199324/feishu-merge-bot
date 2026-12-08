@@ -137,6 +137,16 @@ public class MrView {
         return "CLOSED".equals(status);
     }
 
+    /**
+     * 还在开发中：云效的 UNDER_DEV，或标题带 [WIP] 时归一化出来的 DRAFT。
+     *
+     * 这种请求提交人还没打算让人合，发卡只会打扰审批人；点合并也不该放行。
+     * 和"已终结"分开判断：开发中之后还会变，只是现在不该提醒。
+     */
+    public boolean isUnderDevelopment() {
+        return "UNDER_DEV".equals(status) || "DRAFT".equals(status);
+    }
+
     /** 已被合并（不管是谁合的） */
     public boolean isMerged() {
         return "MERGED".equals(status);
